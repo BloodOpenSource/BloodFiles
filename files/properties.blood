@@ -1,0 +1,248 @@
+/// Properties pages mirroring `MainPropertiesPage` and the property view
+/// models: general metadata, hashes, security, signatures, compatibility,
+/// shortcuts and multi-selection summaries.
+namespace files
+
+pub fn attribute_labels(item: FileItem) -> str {
+    let out: Vec<str> = []
+    if item.readonly { out.push("Read-only".clone()) }
+    if item.hidden { out.push("Hidden".clone()) }
+    if item.system { out.push("System".clone()) }
+    if item.is_symlink { out.push("Symbolic link".clone()) }
+    if out.len() == 0 { return "Normal".clone() }
+    std.text.join(out, ", ")
+}
+
+pub fn hash_rows(path: str, settings: Settings) -> Vec<HashInfo> needs { std.sys.Fs } {
+    let out: Vec<HashInfo> = []
+    let all = hash_file_all(path) catch {
+        std.sys.IoError { .. } => {
+            for alg in all_hash_algorithms() {
+                if settings.hash_enabled(alg) {
+                    out.push(HashInfo {
+                        algorithm: hash_algorithm_name(alg),
+                        value: "".clone(),
+                        selected: true,
+                        calculated: false,
+                    })
+                }
+            }
+            return out
+        },
+    }
+    for row in all {
+        let alg = parse_hash_algorithm(row.algorithm.clone()) ?? .Sha256
+        if settings.hash_enabled(alg) {
+            out.push(HashInfo {
+                algorithm: row.algorithm.clone(),
+                value: row.value.clone(),
+                selected: true,
+                calculated: row.calculated,
+            })
+        }
+    }
+    out
+}
+
+fn property_item(label: str, value: str) -> PropertyItem {
+    PropertyItem { label: label.clone(), value: value.clone() }
+}
+
+fn section(title: str, move items: Vec<PropertyItem>) -> PropertySection {
+    PropertySection { title: title.clone(), items }
+}
+
+fn general_section(item: FileItem, settings: Settings, full: bool) -> PropertySection needs { std.sys.Clock } {
+    let items: Vec<PropertyItem> = []
+    items.push(property_item("Name", item.name.clone()))
+    if full {
+        items.push(property_item("Path", item.path.clone()))
+        items.push(property_item("Type", item.type_label()))
+    }
+    if !item.is_folder() {
+        items.push(property_item("Size", format_size(item.size, settings.size_unit_format, 0)))
+    }
+    let fmt = settings.date_time_format
+    if item.created_ms > 0 {
+        items.push(property_item("Created", format_datetime_local(item.created_ms, fmt)))
+    }
+    if item.modified_ms > 0 {
+        items.push(property_item("Modified", format_datetime_local(item.modified_ms, fmt)))
+    }
+    if item.accessed_ms > 0 {
+        items.push(property_item("Accessed", format_datetime_local(item.accessed_ms, fmt)))
+    }
+    if full {
+        items.push(property_item("Attributes", attribute_labels(item)))
+        if item.extension.len() > 0 {
+            items.push(property_item("Extension", item.extension.clone()))
+        }
+        let mime = if item.mime.len() > 0 { item.mime.clone() } else { mime_for_name(item.name.clone()) }
+        if mime.len() > 0 { items.push(property_item("MIME type", mime)) }
+        if item.sync_status.len() > 0 { items.push(property_item("Sync status", item.sync_status.clone())) }
+    }
+    section("General", move items)
+}
+
+fn drive_section(path: str, settings: Settings) -> Option<PropertySection> needs { std.sys.Fs, WinFs, WinShell } {
+    let info = match drive_for_path(path) {
+        .Some(d) => d,
+        .None => return .None,
+    }
+    let items: Vec<PropertyItem> = []
+    items.push(property_item("Volume", if info.label.len() > 0 { info.label.clone() } else { info.root.clone() }))
+    items.push(property_item("File system", info.file_system.clone()))
+    items.push(property_item("Total size", format_size(info.total_bytes, settings.size_unit_format, 0)))
+    items.push(property_item("Free space", format_size(info.free_bytes, settings.size_unit_format, 0)))
+    items.push(property_item("Used space", format_size(info.used_bytes(), settings.size_unit_format, 0)))
+    .Some(section("Drive", move items))
+}
+
+pub fn load_properties(path: str, settings: Settings) -> PropertiesData needs { std.sys.Fs, WinFs, WinShell, std.sys.Clock, std.sys.Process } {
+    let data = PropertiesData {}
+    let item = match stat_item(path.clone()) {
+        .Some(i) => i,
+        .None => {
+            data.title = file_name(path.clone())
+            data.subtitle = "Item not found".clone()
+            return data
+        },
+    }
+    data.title = item.name.clone()
+    data.subtitle = item.path.clone()
+    data.icon = if item.is_folder() { "folder".clone() } else { "file".clone() }
+    data.sections.push(general_section(item.clone(), settings, true))
+    if item.is_folder() {
+        let count = list_items_raw(item.path.clone(), 0).len()
+        let items: Vec<PropertyItem> = []
+        items.push(property_item("Items", format_count(count)))
+        if settings.calculate_folder_sizes {
+            let (bytes, files) = calculate_folder_size(item.path.clone(), settings.show_hidden_items, 32)
+            items.push(property_item("Total size", format_size(bytes, settings.size_unit_format, 0)))
+            items.push(property_item("Files", format_count(files)))
+        }
+        data.sections.push(section("Folder", items))
+    }
+    match drive_section(item.path.clone(), settings) {
+        .Some(sec) => data.sections.push(sec),
+        .None => {},
+    }
+    if item.is_folder() {
+        let info = git_info(item.path.clone())
+        match info {
+            .Some(g) => {
+                let items: Vec<PropertyItem> = []
+                items.push(property_item("Repository", g.repo_root.clone()))
+                items.push(property_item("Branch", if g.branch.len() > 0 { g.branch.clone() } else { "(detached)".clone() }))
+                items.push(property_item("Status", g.status_label.clone()))
+                if g.last_commit_sha.len() > 0 {
+                    items.push(property_item("Last commit", g.last_commit_message.clone()))
+                    items.push(property_item("Commit", g.last_commit_sha.clone()))
+                    items.push(property_item("Author", g.last_commit_author.clone()))
+                    items.push(property_item("Date", format_datetime_local(g.last_commit_date_ms, settings.date_time_format)))
+                }
+                data.sections.push(section("Git", items))
+            },
+            .None => {},
+        }
+    }
+    if !item.is_folder() && item.size > 0 {
+        data.hashes = hash_rows(item.path.clone(), settings)
+    }
+    if !item.is_folder() {
+        let sec = security_info(item.path.clone())
+        data.security = sec
+    }
+    let ext = item.extension_lower()
+    if ext == ".exe" || ext == ".dll" || ext == ".msi" || ext == ".sys" || ext == ".ps1" || ext == ".cat" {
+        data.signature = signature_info(item.path.clone())
+    }
+    if ext == ".lnk" {
+        let target = symlink_target(item.path.clone())
+        if target.len() > 0 {
+            data.shortcut.push(property_item("Target", target))
+        }
+    }
+    data.compatibility.push(property_item("Mode", "Windows 11".clone()))
+    data.compatibility.push(property_item("Architecture", "x64".clone()))
+    data
+}
+
+pub fn load_properties_multi(paths: Vec<str>, settings: Settings) -> PropertiesData needs { std.sys.Fs, WinFs, WinShell, std.sys.Clock } {
+    let data = PropertiesData {}
+    let count = paths.len()
+    data.title = "${format_count(count)} items".clone()
+    data.subtitle = "Selected items".clone()
+    data.icon = "files".clone()
+    let items: Vec<PropertyItem> = []
+    let total: u64 = 0
+    let folders: u64 = 0
+    let files: u64 = 0
+    let kinds: Vec<str> = Vec.new()
+    for p in paths {
+        match stat_item(p.clone()) {
+            .Some(it) => {
+                if it.is_folder() { folders += 1 } else { files += 1; total += it.size }
+                let label = it.type_label()
+                if !kinds.contains(label.clone()) { kinds.push(label) }
+            },
+            .None => {},
+        }
+    }
+    items.push(property_item("Items", format_count(count)))
+    items.push(property_item("Files", format_count(files)))
+    items.push(property_item("Folders", format_count(folders)))
+    items.push(property_item("Total size", format_size(total, settings.size_unit_format, 0)))
+    if kinds.len() > 0 {
+        items.push(property_item("Types", std.text.join(kinds, ", ")))
+    }
+    data.sections.push(section("General", items))
+    data
+}
+
+pub fn properties_to_text(data: PropertiesData) -> str {
+    let out: Vec<str> = []
+    if data.title.len() > 0 { out.push(data.title.clone()) }
+    if data.subtitle.len() > 0 { out.push(data.subtitle.clone()) }
+    for sec in data.sections {
+        out.push("".clone())
+        out.push("[${sec.title}]")
+        for it in sec.items {
+            out.push("${it.label}: ${it.value}")
+        }
+    }
+    if data.hashes.len() > 0 {
+        out.push("".clone())
+        out.push("[Hashes]")
+        for h in data.hashes {
+            let v = if h.calculated { h.value.clone() } else { "(not calculated)".clone() }
+            out.push("${h.algorithm}: ${v}")
+        }
+    }
+    if data.security.owner.len() > 0 || data.security.entries.len() > 0 {
+        out.push("".clone())
+        out.push("[Security]")
+        if data.security.owner.len() > 0 { out.push("Owner: ${data.security.owner}") }
+        if data.security.group.len() > 0 { out.push("Group: ${data.security.group}") }
+        for e in data.security.entries {
+            out.push("${e.entry_type} ${e.principal} ${e.rights}")
+        }
+    }
+    if data.signature.status.len() > 0 && data.signature.status != "NotSigned" {
+        out.push("".clone())
+        out.push("[Signature]")
+        out.push("Status: ${data.signature.status}")
+        if data.signature.signer.len() > 0 { out.push("Signer: ${data.signature.signer}") }
+    }
+    if data.shortcut.len() > 0 {
+        out.push("".clone())
+        out.push("[Shortcut]")
+        for it in data.shortcut { out.push("${it.label}: ${it.value}") }
+    }
+    std.text.join(out, "\n")
+}
+
+/// Search within properties for the CLI (`props <path> --json`).
+pub fn properties_to_json(data: PropertiesData) -> str {
+    std.json.encode(data)
+}

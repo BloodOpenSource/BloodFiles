@@ -1,0 +1,977 @@
+/// Tests for archives, git parsing, previews, properties, operations, actions,
+/// navigation, selection, dialogs, widgets and session state.
+namespace files
+
+test "archive entry paths and names" {
+    assert safe_entry_path("../evil/../../a.txt") == "evil/a.txt"
+    assert safe_entry_path("C:\\Windows\\System32\\cmd.exe") == "Windows/System32/cmd.exe"
+    assert safe_entry_path("/dir//sub/file.txt") == "dir/sub/file.txt"
+    assert archive_extension(.Zip) == ".zip"
+    assert archive_extension(.Tar) == ".tar"
+    assert archive_format_from_name("x.zip") == .Some(.Zip)
+    assert archive_format_from_name("x.tar.gz") == .Some(.GZip)
+    assert archive_format_from_name("x.txt") == .None
+    let single: Vec<FileItem> = [FileItem { name: "report.txt".clone(), path: "C:\\report.txt".clone(), kind: .File }]
+    assert generate_archive_name(single.clone(), .Zip) == "report.zip"
+    let folder: Vec<FileItem> = [FileItem { name: "photos".clone(), path: "C:\\photos".clone(), kind: .Folder }]
+    assert generate_archive_name(folder, .Zip) == "photos.zip"
+    let multi: Vec<FileItem> = [
+        FileItem { name: "a.txt".clone(), path: "C:\\Docs\\a.txt".clone(), kind: .File },
+        FileItem { name: "b.txt".clone(), path: "C:\\Docs\\b.txt".clone(), kind: .File },
+    ]
+    assert generate_archive_name(multi, .Tar) == "Docs.tar"
+    assert can_compress(single.clone())
+    assert !can_decompress(single)
+    assert can_decompress([FileItem { name: "a.zip".clone(), path: "C:\\a.zip".clone(), kind: .File }])
+}
+
+test "zip tar and gzip roundtrips on MemFs" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, WinFs, WinShell } {
+        let inputs: Vec<ArchiveInput> = [
+            ArchiveInput { path: "dir/a.txt".clone(), data: std.bytes.of_str("hello") },
+            ArchiveInput { path: "b.txt".clone(), data: std.bytes.of_str("world") },
+        ]
+        let z = zip_create(inputs.clone(), .Normal)
+        assert z.len() > 0
+        let entries = zip_list(z.view_of())
+        assert entries.len() == 2
+        assert entries[0].path == "dir/a.txt"
+        assert entries[0].size == 5
+        let zr = zip_extract(z.view_of(), "out".clone(), .ReplaceExisting)
+        assert zr.status == FS_STATUS_SUCCESS
+        assert zr.files == 2
+        assert read_text_opt("out\\dir\\a.txt") == .Some("hello".clone())
+        assert read_text_opt("out\\b.txt") == .Some("world".clone())
+
+        let t = tar_create(inputs.clone())
+        let te = tar_entries(t.view_of())
+        assert te.len() == 2
+        assert te[0].path == "dir/a.txt"
+        let tr = tar_extract(t.view_of(), "tarout".clone(), .ReplaceExisting)
+        assert tr.status == FS_STATUS_SUCCESS
+        assert read_text_opt("tarout\\dir\\a.txt") == .Some("hello".clone())
+
+        let gz = gzip_compress_bytes(std.bytes.of_str("compressed text").view_of())
+        assert gz.len() > 0
+        let raw = gzip_decompress_bytes(gz.view_of(), 1024)
+        assert raw is .Some(_)
+        let back = raw ?? Vec.new()
+        assert std.text.from_utf8_lossy(back) == "compressed text"
+    }
+}
+
+test "git status parsing" {
+    let text = " M src/app.blood\n?? new file.txt\nA  added.txt\nR  old.txt -> new.txt\nUU conflict.txt\n D gone.txt\n"
+    let parsed = parse_git_status(text)
+    assert parsed.len() == 6
+    assert parsed[0].0 == "src/app.blood" && parsed[0].1 == .Modified
+    assert parsed[1].0 == "new file.txt" && parsed[1].1 == .Untracked
+    assert parsed[2].1 == .Added
+    assert parsed[3].0 == "new.txt" && parsed[3].1 == .Renamed
+    assert parsed[4].1 == .Conflicted
+    assert parsed[5].1 == .Deleted
+    assert git_change_short(.Modified) == "M"
+    assert git_change_label(.Untracked) == "Untracked"
+}
+
+test "preview kinds and line splitting" {
+    assert preview_kind_for_name("photo.png") == .Image
+    assert preview_kind_for_name("movie.mp4") == .Media
+    assert preview_kind_for_name("doc.pdf") == .Pdf
+    assert preview_kind_for_name("readme.md") == .Markdown
+    assert preview_kind_for_name("index.html") == .Html
+    assert preview_kind_for_name("main.blood") == .Code
+    assert preview_kind_for_name("notes.txt") == .Text
+    assert preview_kind_for_name("data.zip") == .Archive
+    assert preview_kind_for_name("tool.exe") == .Shell
+    assert preview_kind_for_name("weird.xyz") == .Basic
+    assert is_text_preview(.Code)
+    assert !is_text_preview(.Image)
+    let lines = split_preview_lines("one\r\ntwo\nthree\n", 2)
+    assert lines.len() == 2
+    assert lines[0] == "one"
+    assert lines[1] == "two"
+    let data = PreviewData { kind: .Image, image_width: 1920, image_height: 1080, lines: ["a", "b"] }
+    assert preview_summary(data.clone()) == "Image 1920 x 1080"
+    let text = PreviewData { kind: .Text, lines: ["a", "b", "c"] }
+    assert preview_summary(text) == "Text - 3 lines"
+}
+
+test "preview text on MemFs" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, WinFs, WinShell } {
+        let rc = write_bytes_file("docs/hello.md", std.bytes.of_str("# Title\nBody line\n"))
+        assert rc == FS_STATUS_SUCCESS
+        let data = load_preview("docs/hello.md", 1024, 100, .Binary, .Application)
+        assert data.kind == .Markdown
+        assert data.lines.len() == 3
+        assert data.lines[0] == "# Title"
+        assert !data.truncated
+        let missing = load_preview("docs/none.md", 1024, 100, .Binary, .Application)
+        assert missing.kind == .Unsupported
+        let binary = write_bytes_file("docs/bin.txt", std.bytes.of_str("a\u{0}b\u{0}c"))
+        assert binary == FS_STATUS_SUCCESS
+        let bdata = load_preview("docs/bin.txt", 1024, 100, .Binary, .Application)
+        assert bdata.kind == .Unsupported
+    }
+}
+
+test "properties metadata and hashes" {
+    let item = FileItem {
+        name: "secret.txt".clone(),
+        path: "C:\\secret.txt".clone(),
+        kind: .File,
+        size: 1024,
+        readonly: true,
+        hidden: true,
+    }
+    assert attribute_labels(item.clone()) == "Read-only, Hidden"
+    assert attribute_labels(FileItem { name: "a.txt".clone(), path: "C:\\a.txt".clone() }) == "Normal"
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, WinFs, WinShell } {
+        let rc = write_bytes_file("p/abc.txt", std.bytes.of_str("abc"))
+        assert rc == FS_STATUS_SUCCESS
+        let s = Settings.new()
+        s.hash_show_md5 = true
+        let rows = hash_rows("p/abc.txt", s.clone())
+        assert rows.len() == 2
+        let mut_sha = ""
+        for r in rows {
+            if r.algorithm == "SHA256" { mut_sha = r.value.clone() }
+        }
+        assert mut_sha == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        let text = properties_to_text(PropertiesData { title: "abc.txt".clone(), subtitle: "p\\abc.txt".clone() })
+        assert text.starts_with("abc.txt")
+    }
+}
+
+test "status center lifecycle" {
+    let center = new_status_center()
+    let id = status_begin(mut center, .Copy, "Copying".clone(), "dest".clone(), 1000)
+    assert id == 1
+    assert status_running_count(center.clone()) == 1
+    status_progress(mut center, id, 0.5, 50, 100, 10, 5000)
+    assert status_find(center.clone(), id) == .Some(0)
+    assert center.items[0].progress > 0.49
+    status_complete(mut center, id, "done".clone(), 2000)
+    assert status_running_count(center.clone()) == 0
+    assert center.items[0].state == .Completed
+    assert center.items[0].finished_ms == 2000
+    let id2 = status_begin(mut center, .Delete, "Deleting".clone(), "".clone(), 3000)
+    status_fail(mut center, id2, "denied".clone(), 4000)
+    assert center.items[1].state == .Failed
+    assert center.items[1].error == "denied"
+    let id3 = status_begin(mut center, .Extract, "Extracting".clone(), "".clone(), 5000)
+    status_cancel(mut center, id3, 6000)
+    assert center.items[2].state == .Cancelled
+    assert status_dismiss(mut center, id3)
+    assert center.items.len() == 2
+    status_clear_finished(mut center)
+    assert center.items.len() == 0
+}
+
+test "bulk rename preview and delete policy" {
+    let paths: Vec<str> = ["C:\\Docs\\a.txt".clone(), "C:\\Docs\\b.txt".clone(), "C:\\Docs\\c.txt".clone()]
+    let plan = bulk_rename_preview(paths.clone(), "file-%counter%-%name%".clone(), 1, 2)
+    assert plan.len() == 3
+    assert plan[0].1 == "file-01-a.txt"
+    assert plan[2].1 == "file-03-c.txt"
+    let plain = bulk_rename_preview(paths, "%name%.bak".clone(), 1, 1)
+    assert plain[0].1 == "a.bak.txt"
+    assert delete_requires_confirmation(true, .Always, false)
+    assert delete_requires_confirmation(true, .PermanentOnly, false)
+    assert !delete_requires_confirmation(false, .PermanentOnly, false)
+    assert !delete_requires_confirmation(true, .Never, false)
+    assert !delete_requires_confirmation(true, .Always, true)
+    let summary = OperationSummary { files: 2, folders: 1, skipped: 1, bytes: 10 }
+    assert format_operation_summary(summary) == "2 files, 1 folders, 1 skipped"
+}
+
+test "file operations on MemFs" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, WinFs, WinShell } {
+        let _ = std.sys.Fs.make_dir_all("src".clone()) catch { std.sys.IoError { .. } => {} }
+        let _ = std.sys.Fs.make_dir_all("dst".clone()) catch { std.sys.IoError { .. } => {} }
+        assert write_text_file("src\\a.txt", "alpha".clone()) == FS_STATUS_SUCCESS
+        assert write_text_file("src\\b.txt", "beta".clone()) == FS_STATUS_SUCCESS
+        let copied = copy_paths(["src\\a.txt".clone()], "dst".clone(), .ReplaceExisting)
+        assert copied.status == FS_STATUS_SUCCESS
+        assert copied.files == 1
+        assert copied.bytes == 5
+        assert read_text_opt("dst\\a.txt") == .Some("alpha".clone())
+        let again = copy_paths(["src\\a.txt".clone()], "dst".clone(), .GenerateNewName)
+        assert again.files == 1
+        assert again.paths[0] != "dst\\a.txt"
+        let moved = move_paths(["src\\b.txt".clone()], "dst".clone(), .ReplaceExisting)
+        assert moved.status == FS_STATUS_SUCCESS
+        assert read_text_opt("src\\b.txt") == .None
+        assert read_text_opt("dst\\b.txt") == .Some("beta".clone())
+        let rn = rename_path("dst\\a.txt".clone(), "renamed.txt".clone())
+        assert rn.status == FS_STATUS_SUCCESS
+        assert read_text_opt("dst\\renamed.txt") == .Some("alpha".clone())
+        let bad = rename_path("dst\\renamed.txt".clone(), "bad:name.txt".clone())
+        assert bad.status != FS_STATUS_SUCCESS
+        let folder = create_folder_in("dst".clone(), "Sub".clone())
+        assert folder.status == FS_STATUS_SUCCESS
+        assert item_is_folder(folder.path.clone())
+        let file = create_file_in("dst".clone(), "new.txt".clone())
+        assert file.status == FS_STATUS_SUCCESS
+        let del = delete_paths(["dst\\new.txt".clone()], true, .Never, true)
+        assert del.status == FS_STATUS_SUCCESS
+        assert !exists_safe("dst\\new.txt".clone())
+    }
+}
+
+test "action registry and enablement" {
+    let acts = unique_actions()
+    assert acts.len() > 100
+    let copy = find_action("CopyItem".clone())
+    assert copy is .Some(_)
+    assert action_label("CopyItem".clone()) == "Copy"
+    assert find_action("NoSuchAction".clone()) is .None
+    let empty_ctx = ActionContext {}
+    assert !action_enabled("CopyItem".clone(), empty_ctx.clone())
+    assert action_enabled("CreateFolder".clone(), empty_ctx.clone())
+    assert !action_enabled("PasteItem".clone(), empty_ctx.clone())
+    assert !action_enabled("NavigateBack".clone(), empty_ctx.clone())
+    let ctx = ActionContext {
+        selection_count: 1,
+        file_count: 1,
+        selected_is_single: true,
+        has_clipboard: true,
+        can_undo: true,
+        has_image_selected: true,
+        can_extract: true,
+        can_compress: true,
+    }
+    assert action_enabled("CopyItem".clone(), ctx.clone())
+    assert action_enabled("PasteItem".clone(), ctx.clone())
+    assert action_enabled("Undo".clone(), ctx.clone())
+    assert action_enabled("RotateLeft".clone(), ctx.clone())
+    assert action_enabled("DecompressArchiveToChildFolder".clone(), ctx.clone())
+    assert action_enabled("CompressIntoZip".clone(), ctx.clone())
+    assert !action_enabled("RestoreRecycleBin".clone(), ctx.clone())
+    assert action_requires_selection("DeleteItem".clone())
+    assert action_requires_single("Rename".clone())
+    assert action_is_toggle("ToggleSidebar".clone())
+    assert action_category_label(.FileSystem) == "File system"
+}
+
+test "keybindings and command palette" {
+    assert normalize_keybinding("ctrl+shift+p".clone()) == "Ctrl+Shift+P"
+    assert normalize_keybinding("shift+ctrl+del".clone()) == "Ctrl+Shift+Delete"
+    assert keybinding_matches("Ctrl+C".clone(), "ctrl+c".clone())
+    let bindings = default_key_bindings()
+    assert action_shortcut("CopyItem".clone(), bindings.clone()) == "Ctrl+C"
+    assert action_for_keybinding("Ctrl+Shift+P".clone(), bindings.clone()) == .Some("OpenCommandPalette".clone())
+    let ctx = ActionContext { selection_count: 1, selected_is_single: true, file_count: 1 }
+    let res = palette_search("copy".clone(), ctx.clone())
+    assert res.len() > 0
+    assert res[0].code == "CopyItem" || res[0].code == "CopyItemPath" || res[0].code == "CopyItemFromHome"
+    let all = palette_search("".clone(), ctx)
+    assert all.len() > 50
+}
+
+test "navigation history and path resolution" {
+    assert is_home_path("Home".clone())
+    assert is_my_computer_path("Shell:MyComputerFolder".clone())
+    assert is_recycle_bin_path("Shell:RecycleBinFolder".clone())
+    assert canonical_special_path("Recycle Bin".clone()) == "Shell:RecycleBinFolder"
+    assert navigation_title("Home".clone()) == "Home"
+    assert navigation_title("C:\\Users\\Broduer".clone()) == "Broduer"
+    let crumbs = path_crumbs("C:\\Users\\Broduer\\Docs".clone())
+    assert crumbs.len() == 4
+    assert path_crumbs("Home".clone()).len() == 1
+    let aliases: Vec<FolderAlias> = [FolderAlias { name: "Work".clone(), path: "D:\\Work".clone() }]
+    assert resolve_navigation_path("Work".clone(), "C:\\Users".clone(), aliases.clone(), "C:\\Users\\Broduer".clone()) == "D:\\Work"
+    assert resolve_navigation_path("sub".clone(), "C:\\Users".clone(), aliases.clone(), "C:\\Users\\Broduer".clone()) == "C:\\Users\\sub"
+    assert resolve_navigation_path("%USERPROFILE%\\Docs".clone(), "C:\\Users".clone(), aliases.clone(), "C:\\Users\\Broduer".clone()) == "C:\\Users\\Broduer\\Docs"
+    let h = nav_new("C:\\a".clone())
+    nav_push(mut h, "C:\\b".clone())
+    nav_push(mut h, "C:\\c".clone())
+    assert nav_can_back(h.clone())
+    assert nav_current(h.clone()) == "C:\\c"
+    let b = nav_back(mut h)
+    assert b == "C:\\b"
+    let f = nav_forward(mut h)
+    assert f == "C:\\c"
+    assert navigate_up_target("C:\\".clone()) == "Shell:MyComputerFolder"
+    assert navigate_up_target("C:\\Users\\Broduer".clone()) == "C:\\Users"
+    let tab = new_tab_state(1, "C:\\a".clone())
+    tab_navigate(mut tab, "C:\\a\\b".clone(), true)
+    assert tab.title == "b"
+    assert tab_can_back(tab.clone())
+    let prev = tab_go_back(mut tab)
+    assert prev == "C:\\a"
+    assert tab.path == "C:\\a"
+}
+
+test "sidebar construction" {
+    let s = Settings.new()
+    s.show_wsl_section = true
+    s.show_file_tags_section = true
+    s.show_network_section = true
+    let drives: Vec<DriveInfo> = [
+        DriveInfo { root: "C:\\".clone(), label: "System".clone(), kind: .Fixed, total_bytes: 1000, free_bytes: 400 },
+        DriveInfo { root: "D:\\".clone(), label: "OneDrive".clone(), kind: .Cloud },
+    ]
+    let tags: Vec<Tag> = [Tag { name: "Work".clone(), color: "#0078D4".clone(), uid: "tag-2".clone() }]
+    let wsl: Vec<WslDistro> = [WslDistro { name: "Ubuntu".clone(), base_path: "".clone(), default: true }]
+    let net: Vec<NetworkLocation> = [NetworkLocation { name: "NAS".clone(), path: "\\\\nas\\share".clone(), kind: "share".clone(), reachable: true }]
+    let entries = build_sidebar(s.clone(), drives, ["C:\\Users\\Broduer\\Docs".clone()], s.folder_aliases.clone(), tags, wsl, net, "C:\\Users\\Broduer".clone())
+    assert entries.len() > 5
+    let mut_has_recycle = false
+    let mut_has_wsl = false
+    let mut_has_tag = false
+    for e in entries {
+        if e.section == .RecycleBin { mut_has_recycle = true }
+        if e.section == .Wsl { mut_has_wsl = true }
+        if e.section == .FileTags { mut_has_tag = true }
+    }
+    assert mut_has_recycle
+    assert mut_has_wsl
+    assert mut_has_tag
+    assert sidebar_section_label(.Pinned) == "Quick access"
+}
+
+test "selection model" {
+    let sel = selection_new()
+    selection_select_only(mut sel, 2)
+    assert selection_count(sel.clone()) == 1
+    assert selection_is_selected(sel.clone(), 2)
+    selection_toggle(mut sel, 4)
+    assert selection_count(sel.clone()) == 2
+    selection_set_range(mut sel, 1, 3, false)
+    assert selection_count(sel.clone()) == 3
+    assert selection_is_selected(sel.clone(), 1) && selection_is_selected(sel.clone(), 3)
+    assert !selection_is_selected(sel.clone(), 4)
+    selection_select_all(mut sel, 5)
+    assert selection_count(sel.clone()) == 5
+    selection_invert(mut sel, 5)
+    assert selection_count(sel.clone()) == 0
+    selection_move(mut sel, 5, 2, false)
+    assert sel.focused == 2
+    selection_move(mut sel, 5, 1, true)
+    assert selection_count(sel.clone()) == 2
+    selection_move(mut sel, 5, 10, false)
+    assert sel.focused == 4
+    selection_move_focus(mut sel, 5, -10)
+    assert sel.focused == 0
+    selection_select_all(mut sel, 5)
+    selection_prune(mut sel, 3)
+    assert selection_count(sel.clone()) == 3
+    let items: Vec<FileItem> = [
+        FileItem { name: "a.txt".clone(), path: "C:\\a.txt".clone(), size: 10 },
+        FileItem { name: "b.txt".clone(), path: "C:\\b.txt".clone(), size: 20 },
+        FileItem { name: "c.txt".clone(), path: "C:\\c.txt".clone(), size: 30 },
+    ]
+    selection_select_only(mut sel, 1)
+    assert selection_total_bytes(sel.clone(), items.clone()) == 20
+    assert selection_primary(sel.clone(), items.clone()) is .Some(_)
+    assert selection_paths(sel.clone(), items.clone())[0] == "C:\\b.txt"
+    let txt = selection_status_text(sel.clone(), items.clone(), .Total, .Binary)
+    assert txt.starts_with("1 selected")
+    selection_clear(mut sel)
+    assert selection_status_text(sel.clone(), items.clone(), .Total, .Binary) == "3 items"
+}
+
+test "dialogs model and validation" {
+    let r = rename_dialog("C:\\Docs\\a.txt".clone())
+    assert r.kind == .Rename
+    assert r.input == "a.txt"
+    assert validate_dialog(r.clone()) is .None
+    let bad = rename_dialog("C:\\Docs\\a.txt".clone())
+    bad.input = "bad:name".clone()
+    assert validate_dialog(bad) is .Some(_)
+    let nf = new_folder_dialog("C:\\Docs".clone())
+    assert nf.input == "New folder"
+    let del = delete_dialog(["C:\\a.txt".clone(), "C:\\b.txt".clone()], true)
+    assert del.kind == .DeleteConfirm
+    assert del.paths.len() == 2
+    assert del.title.contains("permanently")
+    let conflict = conflict_dialog("a.txt".clone(), "D:\\dst".clone(), 3)
+    assert conflict_choice(conflict.clone()) == .GenerateNewName
+    conflict.selected = 0
+    assert conflict_choice(conflict.clone()) == .ReplaceExisting
+    conflict.selected = 1
+    assert conflict_choice(conflict) == .Skip
+    let s = Settings.new()
+    let comp = compress_dialog(["C:\\Docs\\a.txt".clone(), "C:\\Docs\\b.txt".clone()], s.clone())
+    assert comp.kind == .Compress
+    assert compress_dialog_format(comp.clone()) == .Zip
+    assert compress_dialog_name(comp.clone()) == "Docs.zip"
+    assert validate_dialog(comp.clone()) is .None
+    assert compression_level_from_name("high".clone()) == .High
+    assert compression_level_name(.None) == "None"
+    let dec = decompress_dialog("C:\\Docs\\pack.zip".clone(), "C:\\Docs".clone())
+    assert dec.kind == .Decompress
+    assert dec.input == "C:\\Docs\\pack"
+    let br = bulk_rename_dialog(["C:\\a.txt".clone()])
+    assert br.input == "%name% (%counter%)"
+    let kb = keybinding_dialog("OpenCommandPalette".clone(), "Ctrl+Shift+P".clone())
+    assert validate_dialog(kb) is .None
+    let gc = git_clone_dialog("C:\\src".clone())
+    assert validate_dialog(gc.clone()) is .Some(_)
+    gc.input = "https://example.com/repo.git".clone()
+    assert validate_dialog(gc) is .None
+    let txt = dialog_to_text(del)
+    assert txt.len() > 0
+}
+
+test "widgets and recent lists" {
+    let quick = quick_access_items("C:\\Users\\Broduer".clone(), [FolderAlias { name: "Work".clone(), path: "D:\\Work".clone() }])
+    assert quick.len() == 7
+    assert quick[0].title == "Desktop"
+    assert quick[6].title == "Work"
+    let drives: Vec<DriveInfo> = [DriveInfo { root: "C:\\".clone(), label: "System".clone(), kind: .Fixed, total_bytes: 1000, free_bytes: 250 }]
+    let di = drive_widget_items(drives, .Binary)
+    assert di.len() == 1
+    assert di[0].subtitle.contains("free of")
+    let tags = default_tags()
+    let store = new_tag_store()
+    let _ = add_tag_to_path(mut store, "C:\\a.txt".clone(), "tag-1".clone())
+    let ti = file_tag_widget_items(tags.clone(), store.clone())
+    assert ti.len() == 5
+    assert ti[0].title == "Important"
+    assert ti[0].subtitle == "1 tagged items"
+    let s = Settings.new()
+    s.show_file_tags_widget = true
+    let recent: Vec<FileItem> = [FileItem { name: "a.txt".clone(), path: "C:\\Docs\\a.txt".clone(), size: 2048, modified_ms: 1000 }]
+    let widgets = build_home_widgets(s.clone(), "C:\\Users\\Broduer".clone(), recent, drives.clone(), [], tags, store, 2000)
+    assert widgets.len() == 5
+    assert home_widget_by_id(widgets.clone(), "drives".clone()) is .Some(_)
+    toggle_widget_expanded(mut widgets, "drives".clone())
+    let drives_widget = home_widget_by_id(widgets.clone(), "drives".clone()) ?? WidgetCard {}
+    assert !drives_widget.expanded
+    let recent_list = push_recent_file(["C:\\b.txt".clone()], "C:\\a.txt".clone(), 5)
+    assert recent_list.len() == 2
+    assert recent_list[0] == "C:\\a.txt"
+    let dup = push_recent_file(recent_list.clone(), "C:\\a.txt".clone(), 5)
+    assert dup.len() == 2
+    let searches = push_previous_search(["old".clone()], "new".clone(), 5)
+    assert searches[0] == "new"
+    let s2 = Settings.new()
+    s2.show_quick_access_widget = false
+    let w2 = build_home_widgets(s2, "C:\\Users".clone(), [], [], [], [], store, 0)
+    assert w2.len() == 3
+}
+
+test "app state tabs and session roundtrip" {
+    let state = new_app_state()
+    assert state.tabs.len() == 1
+    assert state_active_tab(state.clone()).is_home
+    let id = state_open_tab(mut state, "C:\\Work".clone())
+    assert state.tabs.len() == 2
+    assert state.active_tab == id
+    assert state_active_tab(state.clone()).path == "C:\\Work"
+    let dup = state_duplicate_tab(mut state)
+    assert state.tabs.len() == 3
+    assert state.active_tab == dup
+    state_next_tab(mut state)
+    assert state.active_tab != dup
+    state_prev_tab(mut state)
+    assert state.active_tab == dup
+    let closed = state_close_active_tab(mut state)
+    assert closed
+    assert state.tabs.len() == 2
+    assert state.closed_tabs.len() == 1
+    let reopened = state_reopen_closed_tab(mut state)
+    assert reopened
+    assert state.tabs.len() == 3
+    let s = Settings.new()
+    let session = state_capture_session(state.clone(), s.clone())
+    assert session.tabs.len() == 3
+    let json = session_to_json(session.clone())
+    assert json.len() > 10
+    let back = session_from_json(json)
+    assert back.tabs.len() == 3
+    let restored = new_app_state()
+    state_restore_session(mut restored, back, mut s.clone())
+    assert restored.tabs.len() == 3
+    let bad = session_from_json("not json".clone())
+    assert bad.tabs.len() == 0
+}
+
+test "session persistence and tab loading on MemFs" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, WinFs, WinShell } {
+        let _ = std.sys.Fs.make_dir_all("work/docs".clone()) catch { std.sys.IoError { .. } => {} }
+        assert write_text_file("work\\b.txt", "bbb".clone()) == FS_STATUS_SUCCESS
+        assert write_text_file("work\\a.txt", "a".clone()) == FS_STATUS_SUCCESS
+        assert write_text_file("work\\docs\\c.md", "# c".clone()) == FS_STATUS_SUCCESS
+        let s = Settings.new()
+        let tags = new_tag_store()
+        let state = new_app_state()
+        state_navigate(mut state, "work".clone(), true, s.clone(), tags.clone())
+        let tab = state_active_tab(state.clone())
+        assert tab.error == ""
+        assert tab.visible.len() == 3
+        assert tab.items.len() == 3
+        let session = state_capture_session(state.clone(), s.clone())
+        session_save("cfg/session.json".clone(), session.clone())?
+        assert exists_safe("cfg/session.json".clone())
+        let loaded = session_load("cfg/session.json".clone())
+        assert loaded.tabs.len() == 1
+        assert loaded.last_path == "work"
+        let tab2 = state_active_tab(state.clone())
+        selection_select_only(mut tab2.selection, 0)
+        tab2.layout = .List
+        state.tabs[0] = tab2
+        state_update_preview(mut state, s.clone())
+        assert state.preview.path.len() > 0
+        state_refresh(mut state, s.clone(), tags.clone())
+        assert state_active_tab(state.clone()).visible.len() == 3
+    }
+}
+
+test "undo and redo through shell state" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, WinFs, WinShell } {
+        let _ = std.sys.Fs.make_dir_all("u".clone()) catch { std.sys.IoError { .. } => {} }
+        assert write_text_file("u\\a.txt", "alpha".clone()) == FS_STATUS_SUCCESS
+        let state = new_app_state()
+        let r = state_rename(mut state, "u\\a.txt".clone(), "b.txt".clone())
+        assert r.status == FS_STATUS_SUCCESS
+        assert read_text_opt("u\\b.txt") == .Some("alpha".clone())
+        assert state_undo(mut state)
+        assert read_text_opt("u\\a.txt") == .Some("alpha".clone())
+        assert state_redo(mut state)
+        assert read_text_opt("u\\b.txt") == .Some("alpha".clone())
+        let f = state_create_folder(mut state, "u".clone(), "New".clone())
+        assert f.status == FS_STATUS_SUCCESS
+        assert item_is_folder("u\\New".clone())
+        assert state_undo(mut state)
+        assert !exists_safe("u\\New".clone())
+        let _ = std.sys.Fs.make_dir_all("v".clone()) catch { std.sys.IoError { .. } => {} }
+        let cp = state_copy(mut state, ["u\\b.txt".clone()], "v".clone(), .ReplaceExisting)
+        assert cp.status == FS_STATUS_SUCCESS
+        assert exists_safe("v\\b.txt".clone())
+        assert state_undo(mut state)
+        assert !exists_safe("v\\b.txt".clone())
+        let sum = state_delete(mut state, ["u\\b.txt".clone()], true, .Always, false)
+        assert sum.requires_confirmation
+        assert state.dialog.kind == .DeleteConfirm
+        assert exists_safe("u\\b.txt".clone())
+    }
+}
+
+test "image edit transforms and PNG/BMP roundtrips" {
+    let px: Vec<u8> = [255u8, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 0]
+    let img = ImageRgba { w: 3, h: 1, pixels: px.clone() }
+    let png = encode_png_rgba(img.clone())
+    assert png.len() > 30
+    let dec = decode_image_rgba(png.view_of(), 1_000_000)
+    assert dec is .Some(_)
+    let back = dec ?? img.clone()
+    assert back.w == 3 && back.h == 1
+    assert back.pixels == px
+
+    let bmp = encode_bmp_rgba(img.clone())
+    assert bmp.len() > 54
+    assert bmp[54 + 6] == 255u8
+    assert bmp[54 + 7] == 0u8
+    assert bmp[54 + 8] == 0u8
+    let bdec = decode_image_rgba(bmp.view_of(), 1_000_000)
+    assert bdec is .Some(_)
+    let bback = bdec ?? img.clone()
+    assert bback.w == 3 && bback.h == 1
+    // BMP is 24-bit BGR: RGB survives, alpha becomes opaque.
+    assert bback.pixels[0] == 255u8 && bback.pixels[1] == 0u8 && bback.pixels[2] == 0u8
+    assert bback.pixels[4] == 0u8
+    assert bback.pixels[5] == 255u8
+    assert bback.pixels[6] == 0u8
+    assert bback.pixels[7] == 255u8
+    assert bback.pixels[8] == 0u8
+    assert bback.pixels[9] == 0u8
+    assert bback.pixels[10] == 255u8
+    assert bback.pixels[11] == 255u8
+
+    let left = transform_rgba(img.clone(), .RotateLeft)
+    assert left.w == 1 && left.h == 3
+    // Original top-left red becomes bottom-left after CCW rotation.
+    assert left.pixels[0] == 0u8 && left.pixels[1] == 0u8 && left.pixels[2] == 255u8
+    assert left.pixels[8] == 255u8 && left.pixels[9] == 0u8 && left.pixels[10] == 0u8
+    let right = transform_rgba(img.clone(), .RotateRight)
+    assert right.w == 1 && right.h == 3
+    // Original top-left red becomes top-right after CW rotation.
+    assert right.pixels[0] == 255u8 && right.pixels[1] == 0u8 && right.pixels[2] == 0u8
+    let rot180 = transform_rgba(img.clone(), .Rotate180)
+    assert rot180.w == 3 && rot180.h == 1
+    assert rot180.pixels[0] == 0u8 && rot180.pixels[2] == 255u8
+    let fh = transform_rgba(img.clone(), .FlipHorizontal)
+    assert fh.pixels[0] == 0u8 && fh.pixels[2] == 255u8
+    let fv = transform_rgba(img.clone(), .FlipVertical)
+    assert fv.pixels == px
+
+    let cropped = crop_rgba(img.clone(), 1i64, 0i64, 2u64, 1u64)
+    assert cropped is .Some(_)
+    let cimg = cropped ?? img.clone()
+    assert cimg.w == 2 && cimg.pixels[0] == 0u8 && cimg.pixels[1] == 255u8
+    assert crop_rgba(img.clone(), 2i64, 0i64, 2u64, 1u64) is .None
+
+    let resized = resize_rgba(img.clone(), 6u32, 2u32, .Nearest)
+    assert resized is .Some(_)
+    let rimg = resized ?? img.clone()
+    assert rimg.w == 6 && rimg.h == 2
+    assert rimg.pixels[0] == 255u8 && rimg.pixels[4 * 4] == 0u8
+    let bil = resize_rgba(img.clone(), 6u32, 2u32, .Bilinear)
+    assert bil is .Some(_)
+    let bimg = bil ?? img.clone()
+    assert bimg.w == 6 && bimg.h == 2
+
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, WinFs, WinShell } {
+        let rc = write_bytes_file("img\\tiny.png", png.view_of())
+        assert rc == FS_STATUS_SUCCESS
+        let r = rotate_image_path("img\\tiny.png", true, "")
+        assert r.status == FS_STATUS_SUCCESS
+        assert r.path == "img\\tiny.png" && r.width == 1 && r.height == 3
+        let bytes = read_bytes_opt("img\\tiny.png") ?? Vec.new()
+        let back2 = decode_image_rgba(bytes.view_of(), 1_000_000) ?? img.clone()
+        assert back2.w == 1 && back2.h == 3
+        let conv = edit_image_file("img\\tiny.png", "img\\tiny.bmp", .None, .None, .None)
+        assert conv.status == FS_STATUS_SUCCESS && conv.width == 1 && conv.height == 3
+    }
+}
+
+test "pdf text extraction and preview" {
+    let content = "BT /F1 12 Tf 72 720 Td (Hello PDF) Tj 0 -14 Td (Second line) Tj ET"
+    let pdf = "%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n2 0 obj << /Length 999 >> stream\n${content}\nendstream endobj\n"
+    let r = extract_pdf_text(std.bytes.of_str(pdf).view_of(), 100u64, 10000u64)
+    assert r.ok && !r.encrypted
+    assert r.pages == 1
+    assert r.lines.len() == 2
+    assert r.lines[0] == "Hello PDF"
+    assert r.lines[1] == "Second line"
+    assert r.text == "Hello PDF\nSecond line"
+
+    let comp = std.compress.deflate.deflate_zlib(std.bytes.of_str(content).view_of())
+    let buf: Vec<u8> = Vec.new()
+    buf.push_bytes(std.bytes.of_str("%PDF-1.4\n1 0 obj << /Type /Pages /Count 1 >> endobj\n2 0 obj << /Type /Page /Filter /FlateDecode /Length 10 >> stream\n").view_of())
+    buf.push_bytes(comp.view_of())
+    buf.push_bytes(std.bytes.of_str("\nendstream endobj\n").view_of())
+    let r2 = extract_pdf_text(buf.view_of(), 100u64, 10000u64)
+    assert r2.ok && r2.lines.len() == 2 && r2.lines[0] == "Hello PDF"
+    assert r2.pages == 1
+
+    let hexpdf = "%PDF-1.4 << /Type /Page >> stream\nBT <48656C6C6F> Tj T* <FEFF00480069> Tj ET\nendstream"
+    let r3 = extract_pdf_text(std.bytes.of_str(hexpdf).view_of(), 100u64, 10000u64)
+    assert r3.lines.len() == 2
+    assert r3.lines[0] == "Hello"
+    assert r3.lines[1] == "Hi"
+
+    let enc = extract_pdf_text(std.bytes.of_str("%PDF-1.4 << /Encrypt 5 0 R >>").view_of(), 10u64, 100u64)
+    assert enc.ok && enc.encrypted
+    assert enc.message.len() > 0
+
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, WinFs, WinShell } {
+        let rc = write_bytes_file("docs\\sample.pdf", std.bytes.of_str(pdf))
+        assert rc == FS_STATUS_SUCCESS
+        let pv = load_preview("docs\\sample.pdf", 1024u64 * 1024u64, 100u64, .Binary, .Application)
+        assert pv.kind == .Pdf
+        assert pv.lines.len() == 2 && pv.lines[0] == "Hello PDF"
+        assert preview_summary(pv).starts_with("PDF - 2 lines")
+    }
+}
+
+test "office and rtf previews" {
+    let docxml = "<w:document><w:body><w:p><w:r><w:t>Hello &amp; welcome</w:t></w:r></w:p><w:p><w:r><w:t>Second paragraph</w:t></w:r></w:p></w:body></w:document>"
+    let docx_inputs: Vec<ArchiveInput> = [ArchiveInput { path: "word/document.xml".clone(), data: std.bytes.of_str(docxml) }]
+    let docx = zip_create(docx_inputs, .Normal)
+    let dr = extract_office_text(docx.view_of(), 100u64, 10000u64)
+    assert dr.ok && dr.format == "DOCX"
+    assert dr.lines.len() == 2
+    assert dr.lines[0] == "Hello & welcome"
+    assert dr.lines[1] == "Second paragraph"
+
+    let sst = "<sst><si><t>Name</t></si><si><t>Alice</t></si></sst>"
+    let sheet = "<worksheet><sheetData><row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\" t=\"s\"><v>1</v></c></row><row r=\"2\"><c r=\"A2\"><v>42</v></c><c r=\"B2\" t=\"inlineStr\"><is><t>Inline</t></is></c></row></sheetData></worksheet>"
+    let xlsx_inputs: Vec<ArchiveInput> = [
+        ArchiveInput { path: "xl/workbook.xml".clone(), data: std.bytes.of_str("<workbook/>") },
+        ArchiveInput { path: "xl/sharedStrings.xml".clone(), data: std.bytes.of_str(sst) },
+        ArchiveInput { path: "xl/worksheets/sheet1.xml".clone(), data: std.bytes.of_str(sheet) },
+    ]
+    let xlsx = zip_create(xlsx_inputs, .Normal)
+    let xr = extract_office_text(xlsx.view_of(), 100u64, 10000u64)
+    assert xr.ok && xr.format == "XLSX"
+    assert xr.lines.len() == 2
+    assert xr.lines[0] == "Name\tAlice"
+    assert xr.lines[1] == "42\tInline"
+
+    let slide = "<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Slide title</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"
+    let pptx_inputs: Vec<ArchiveInput> = [ArchiveInput { path: "ppt/slides/slide1.xml".clone(), data: std.bytes.of_str(slide) }]
+    let pptx = zip_create(pptx_inputs, .Normal)
+    let pr = extract_office_text(pptx.view_of(), 100u64, 10000u64)
+    assert pr.ok && pr.format == "PPTX"
+    assert pr.lines.len() >= 2 && pr.lines[0] == "Slide 1" && pr.lines[1] == "Slide title"
+
+    let odtxml = "<office:document-content><office:body><office:text><text:p>First</text:p><text:p>Second</text:p></office:text></office:body></office:document-content>"
+    let odt_inputs: Vec<ArchiveInput> = [ArchiveInput { path: "content.xml".clone(), data: std.bytes.of_str(odtxml) }]
+    let odt = zip_create(odt_inputs, .Normal)
+    let or = extract_office_text(odt.view_of(), 100u64, 10000u64)
+    assert or.ok && or.format == "OpenDocument"
+    assert or.lines.len() == 2 && or.lines[0] == "First" && or.lines[1] == "Second"
+
+    let rtf = "{\\rtf1\\ansi{\\fonttbl{\\f0 Arial;}}Hello\\par Second \\b bold\\b0  line\\par}"
+    let rr = extract_rtf_text(std.bytes.of_str(rtf).view_of(), 100u64, 10000u64)
+    assert rr.ok && rr.format == "RTF"
+    assert rr.lines.len() == 2
+    assert rr.lines[0] == "Hello"
+    assert rr.lines[1] == "Second bold line"
+
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, WinFs, WinShell } {
+        let rc = write_bytes_file("docs\\report.docx", docx.view_of())
+        assert rc == FS_STATUS_SUCCESS
+        let pv = load_preview("docs\\report.docx", 1024u64 * 1024u64, 100u64, .Binary, .Application)
+        assert pv.kind == .Document
+        assert pv.lines.len() == 2 && pv.lines[0] == "Hello & welcome"
+        let rc2 = write_bytes_file("docs\\note.rtf", std.bytes.of_str(rtf))
+        assert rc2 == FS_STATUS_SUCCESS
+        let rpv = load_preview("docs\\note.rtf", 1024u64 * 1024u64, 100u64, .Binary, .Application)
+        assert rpv.kind == .RichText
+        assert rpv.lines.len() == 2 && rpv.lines[0] == "Hello"
+    }
+}
+
+test "cloud sync status detection and sort grouping" {
+    assert cloud_sync_status(0x400000u64, "C:\\Users\\x\\OneDrive\\a.txt") == "Online-only"
+    assert cloud_sync_status(0x80000u64, "C:\\a.txt") == "Always available"
+    assert cloud_sync_status(0x100000u64, "C:\\a.txt") == "Available on demand"
+    assert cloud_sync_status(0x1000u64, "C:\\a.txt") == "Offline"
+    assert cloud_sync_status(0u64, "C:\\Users\\x\\OneDrive\\Docs\\a.txt") == "Available locally"
+    assert cloud_sync_status(0u64, "C:\\Temp\\a.txt") == ""
+    let a = FileItem { name: "a.txt".clone(), path: "C:\\a.txt".clone(), sync_status: "Online-only".clone() }
+    let b = FileItem { name: "b.txt".clone(), path: "C:\\b.txt".clone(), sync_status: "Always available".clone() }
+    let spec = SortSpec { option: .SyncStatus, direction: .Ascending }
+    assert compare_items(a.clone(), b.clone(), spec) == .Greater
+    let no_tags: Vec<Tag> = Vec.new()
+    let grouped = group_items([a.clone(), b.clone()], SortSpec { option: .Name, direction: .Ascending, group: .SyncStatus }, 0i64, 0i64, no_tags)
+    assert grouped.len() == 2
+}
+
+fn tst_push_u16_le(mut v: Vec<u8>, x: u16) {
+    v.push_byte((x & 255).to_u8())
+    v.push_byte(((x >> 8) & 255).to_u8())
+}
+
+fn tst_push_u32_le(mut v: Vec<u8>, x: u32) {
+    v.push_byte((x & 255).to_u8())
+    v.push_byte(((x >> 8) & 255).to_u8())
+    v.push_byte(((x >> 16) & 255).to_u8())
+    v.push_byte(((x >> 24) & 255).to_u8())
+}
+
+fn tst_push_u32_be(mut v: Vec<u8>, x: u32) {
+    v.push_byte(((x >> 24) & 255).to_u8())
+    v.push_byte(((x >> 16) & 255).to_u8())
+    v.push_byte(((x >> 8) & 255).to_u8())
+    v.push_byte((x & 255).to_u8())
+}
+
+test "media metadata parsing for WAV MP3 FLAC and MP4" {
+    assert format_duration_ms(0) == "0:00"
+    assert format_duration_ms(65000) == "1:05"
+    assert format_duration_ms(3661000) == "1:01:01"
+
+    // WAV: 2 channels, 44100 Hz, 16-bit, byte rate 1000 => 1 second for 1000 bytes.
+    let wav: Vec<u8> = Vec.new()
+    wav.push_bytes(std.bytes.of_str("RIFF").view_of())
+    tst_push_u32_le(mut wav, 100u32)
+    wav.push_bytes(std.bytes.of_str("WAVEfmt ").view_of())
+    tst_push_u32_le(mut wav, 16u32)
+    tst_push_u16_le(mut wav, 1u16)
+    tst_push_u16_le(mut wav, 2u16)
+    tst_push_u32_le(mut wav, 44100u32)
+    tst_push_u32_le(mut wav, 1000u32)
+    tst_push_u16_le(mut wav, 4u16)
+    tst_push_u16_le(mut wav, 16u16)
+    wav.push_bytes(std.bytes.of_str("data").view_of())
+    tst_push_u32_le(mut wav, 1000u32)
+    let wav_data: Vec<u8> = Vec.filled<u8>(1000, 0)
+    wav.push_bytes(wav_data.view_of())
+    let wi = parse_media_info(wav.view_of(), "tone.wav".clone())
+    assert wi.format == "WAV" && wi.codec == "PCM"
+    assert wi.channels == 2 && wi.sample_rate == 44100 && wi.bits == 16
+    assert wi.duration_ms == 1000 && wi.bitrate_kbps == 8
+
+    // MP3 with ID3v2.3 tags and one 128 kbps / 44.1 kHz frame header + payload.
+    let mp3: Vec<u8> = Vec.new()
+    mp3.push_bytes(std.bytes.of_str("ID3").view_of())
+    mp3.push_byte(3u8); mp3.push_byte(0u8); mp3.push_byte(0u8)
+    let tag_size = 10u64 + 5u64 + 10u64 + 5u64
+    mp3.push_byte(((tag_size >> 21) & 127).to_u8())
+    mp3.push_byte(((tag_size >> 14) & 127).to_u8())
+    mp3.push_byte(((tag_size >> 7) & 127).to_u8())
+    mp3.push_byte((tag_size & 127).to_u8())
+    mp3.push_bytes(std.bytes.of_str("TIT2").view_of())
+    tst_push_u32_be(mut mp3, 5u32)
+    mp3.push_byte(0u8); mp3.push_byte(0u8)
+    mp3.push_byte(3u8)
+    mp3.push_bytes(std.bytes.of_str("Song").view_of())
+    mp3.push_bytes(std.bytes.of_str("TPE1").view_of())
+    tst_push_u32_be(mut mp3, 5u32)
+    mp3.push_byte(0u8); mp3.push_byte(0u8)
+    mp3.push_byte(3u8)
+    mp3.push_bytes(std.bytes.of_str("Band").view_of())
+    mp3.push_byte(255u8); mp3.push_byte(251u8); mp3.push_byte(144u8); mp3.push_byte(0u8)
+    let mp3_payload: Vec<u8> = Vec.filled<u8>(16000, 0)
+    mp3.push_bytes(mp3_payload.view_of())
+    let mi = parse_media_info(mp3.view_of(), "song.mp3".clone())
+    assert mi.format == "MP3"
+    assert mi.title == "Song" && mi.artist == "Band"
+    assert mi.sample_rate == 44100 && mi.bitrate_kbps == 128 && mi.channels == 2
+    assert mi.duration_ms == 1000
+
+    // FLAC STREAMINFO: 44100 Hz, stereo, 16-bit, 88200 samples => 2 seconds.
+    let flac: Vec<u8> = Vec.new()
+    flac.push_bytes(std.bytes.of_str("fLaC").view_of())
+    flac.push_byte(128u8); flac.push_byte(0u8); flac.push_byte(0u8); flac.push_byte(34u8)
+    let si: Vec<u8> = Vec.filled<u8>(34, 0)
+    si[10] = 0x0Au8
+    si[11] = 0xC4u8
+    si[12] = 0x42u8
+    si[13] = 0xF0u8
+    si[14] = 0x00u8
+    si[15] = 0x01u8
+    si[16] = 0x58u8
+    si[17] = 0x88u8
+    flac.push_bytes(si.view_of())
+    let fi = parse_media_info(flac.view_of(), "track.flac".clone())
+    assert fi.format == "FLAC"
+    assert fi.sample_rate == 44100 && fi.channels == 2 && fi.bits == 16
+    assert fi.duration_ms == 2000
+
+    // MP4 ftyp + mvhd (1000 timescale, 5000 duration) + tkhd 1280x720.
+    let mp4: Vec<u8> = Vec.new()
+    tst_push_u32_be(mut mp4, 20u32)
+    mp4.push_bytes(std.bytes.of_str("ftypisom").view_of())
+    tst_push_u32_be(mut mp4, 0u32)
+    tst_push_u32_be(mut mp4, 0u32)
+    tst_push_u32_be(mut mp4, 108u32)
+    mp4.push_bytes(std.bytes.of_str("mvhd").view_of())
+    tst_push_u32_be(mut mp4, 0u32)
+    tst_push_u32_be(mut mp4, 0u32)
+    tst_push_u32_be(mut mp4, 0u32)
+    tst_push_u32_be(mut mp4, 1000u32)
+    tst_push_u32_be(mut mp4, 5000u32)
+    let mv_rest: Vec<u8> = Vec.filled<u8>(80, 0)
+    mp4.push_bytes(mv_rest.view_of())
+    tst_push_u32_be(mut mp4, 92u32)
+    mp4.push_bytes(std.bytes.of_str("tkhd").view_of())
+    let tk_rest: Vec<u8> = Vec.filled<u8>(76, 0)
+    mp4.push_bytes(tk_rest.view_of())
+    tst_push_u32_be(mut mp4, 1280u32 << 16)
+    tst_push_u32_be(mut mp4, 720u32 << 16)
+    let vi = parse_media_info(mp4.view_of(), "clip.mp4".clone())
+    assert vi.format == "MP4"
+    assert vi.duration_ms == 5000
+    assert vi.width == 1280 && vi.height == 720
+    assert media_summary(vi.clone()) == "MP4 1280 x 720 - 0:05"
+
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, WinFs, WinShell } {
+        let rc = write_bytes_file("media\\tone.wav", wav.view_of())
+        assert rc == FS_STATUS_SUCCESS
+        let pv = load_preview("media\\tone.wav", 1024u64 * 1024u64, 100u64, .Binary, .Application)
+        assert pv.kind == .Media
+        assert preview_summary(pv.clone()).starts_with("WAV - 0:01")
+        assert preview_meta_value(pv.metadata, "Sample rate") == "44100 Hz"
+    }
+}
+
+test "command dispatch closes tab groups, ADS dialog and shortcut paste" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, WinFs, WinShell } {
+        let _ = std.sys.Fs.make_dir_all("work".clone()) catch { std.sys.IoError { .. } => {} }
+        let _ = write_bytes_file("work\\a.txt", std.bytes.of_str("alpha"))
+        let app = new_app_state()
+        let settings = Settings.new()
+        let tags = TagStore {}
+        state_navigate(mut app, "work".clone(), true, settings.clone(), tags.clone())
+
+        let first = app.active_tab
+        let _ = state_open_tab(mut app, "work".clone())
+        let _ = state_open_tab(mut app, "work".clone())
+        let _ = state_open_tab(mut app, "work".clone())
+        assert app.tabs.len() == 4
+        assert state_activate_tab(mut app, first)
+        let msg = dispatch_action(mut app, mut settings, mut tags, "CloseTabsToTheRightSelected".clone())
+        assert msg == "Closed tabs to the right"
+        assert app.tabs.len() == 1
+
+        let _ = state_open_tab(mut app, "work".clone())
+        let _ = state_open_tab(mut app, "work".clone())
+        let _ = state_open_tab(mut app, "work".clone())
+        assert app.tabs.len() == 4
+        let msg2 = dispatch_action(mut app, mut settings, mut tags, "CloseTabsToTheLeftSelected".clone())
+        assert msg2 == "Closed tabs to the left"
+        assert app.tabs.len() == 1
+
+        let tab = state_active_tab(app.clone())
+        let idx = find_item_index(tab.visible.clone(), "work\\a.txt".clone())
+        assert idx >= 0
+        let sel = tab.selection.clone()
+        selection_select_only(mut sel, idx)
+        app.tabs[state_active_index(app.clone())].selection = sel
+        let msg3 = dispatch_action(mut app, mut settings, mut tags, "CreateAlternateDataStream".clone())
+        assert msg3 == "Add alternate data stream"
+        assert app.dialog.kind == .CreateAlternateDataStream
+        assert app.dialog.input == "stream"
+        assert validate_dialog(app.dialog.clone()) is .None
+        app.dialog.input = "".clone()
+        assert validate_dialog(app.dialog.clone()) is .Some(_)
+        cancel_dialog(mut app)
+        assert app.dialog.kind == .None
+
+        let msg4 = dispatch_action(mut app, mut settings, mut tags, "PasteItemAsShortcut".clone())
+        assert msg4 == "Clipboard is empty"
+    }
+}
+
+test "settings toggle actions cycle and persist values" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, WinFs, WinShell } {
+        let app = new_app_state()
+        let settings = Settings.new()
+        let tags = TagStore {}
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleDeletePolicy".clone())
+        assert settings.delete_confirmation_policy == .PermanentOnly
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleDeletePolicy".clone())
+        assert settings.delete_confirmation_policy == .Never
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleDeletePolicy".clone())
+        assert settings.delete_confirmation_policy == .Always
+
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleConflictPolicy".clone())
+        assert settings.conflicts_resolve_option == .ReplaceExisting
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleConflictPolicy".clone())
+        assert settings.conflicts_resolve_option == .Skip
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleConflictPolicy".clone())
+        assert settings.conflicts_resolve_option == .None
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleConflictPolicy".clone())
+        assert settings.conflicts_resolve_option == .GenerateNewName
+
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleSizeUnit".clone())
+        assert settings.size_unit_format == .Decimal
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleArchiveFormat".clone())
+        assert settings.archive_formats_option == .SevenZip
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleCompressionLevel".clone())
+        assert settings.archive_compression_levels_option == .High
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleDateTimeFormat".clone())
+        assert settings.date_time_format == .System
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleSortDirection".clone())
+        assert settings.default_directory_sort_direction == .Descending
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleShowProtectedSystemFiles".clone())
+        assert settings.show_protected_system_files
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleNaturalLanguageSearch".clone())
+        assert !settings.enable_natural_language_search
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleThumbnails".clone())
+        assert !settings.show_thumbnails
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleSmoothScrolling".clone())
+        assert !settings.enable_smooth_scrolling
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleStatusBar".clone())
+        assert !settings.show_status_bar
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleCalculateFolderSizes".clone())
+        assert settings.calculate_folder_sizes
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleQuickAccessWidget".clone())
+        assert !settings.show_quick_access_widget
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleRecentFilesWidget".clone())
+        assert !settings.show_recent_files_widget
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleDrivesWidget".clone())
+        assert !settings.show_drives_widget
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleToolbar".clone())
+        assert !settings.show_toolbar
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleShelfPane".clone())
+        assert settings.show_shelf_pane
+    }
+}

@@ -1,0 +1,216 @@
+/// Native Windows bindings (native/win_fs.c and native/win_shell.c).
+/// Every function is a thin C ABI shim: UTF-8 in, UTF-8 JSON/text/bytes out.
+namespace files
+
+pub shareable extern service WinFs {
+    fn list_dir(path: [u8], mut out: [u8]) -> i32 = "bloodfiles_list_dir"
+    fn stat(path: [u8], mut out: [u8]) -> i32 = "bloodfiles_stat"
+    fn attrs(path: [u8]) -> i32 = "bloodfiles_attrs"
+    fn set_attrs(path: [u8], attrs: i32) -> i32 = "bloodfiles_set_attrs"
+    fn set_times(path: [u8], created_ms: i64, modified_ms: i64, accessed_ms: i64) -> i32 = "bloodfiles_set_times"
+    fn trash(path: [u8]) -> i32 = "bloodfiles_trash"
+    fn empty_recycle_bin() -> i32 = "bloodfiles_empty_recycle_bin"
+    fn recycle_info(mut out: [u8]) -> i32 = "bloodfiles_recycle_info"
+    fn recycle_list(mut out: [u8]) -> i32 = "bloodfiles_recycle_list"
+    fn create_shortcut(lnk: [u8], target: [u8], args: [u8], desc: [u8], workdir: [u8]) -> i32 = "bloodfiles_create_shortcut"
+    fn watch_start(path: [u8]) -> u64 = "bloodfiles_watch_start"
+    fn watch_poll(handle: u64, mut out: [u8]) -> i32 = "bloodfiles_watch_poll"
+    fn watch_close(handle: u64) = "bloodfiles_watch_close"
+    fn ads_list(path: [u8], mut out: [u8]) -> i32 = "bloodfiles_ads_list"
+    fn ads_read(path: [u8], mut out: [u8]) -> i32 = "bloodfiles_ads_read"
+    fn ads_write(path: [u8], data: [u8]) -> i32 = "bloodfiles_ads_write"
+    fn ads_delete(path: [u8]) -> i32 = "bloodfiles_ads_delete"
+    fn symlink_target(path: [u8], mut out: [u8]) -> i32 = "bloodfiles_symlink_target"
+    fn long_path(path: [u8], mut out: [u8]) -> i32 = "bloodfiles_long_path"
+    fn is_elevated() -> i32 = "bloodfiles_is_elevated"
+    fn free_space(path: [u8], mut free: u64, mut total: u64) -> i32 = "bloodfiles_free_space"
+    fn create_hardlink(link: [u8], target: [u8]) -> i32 = "bloodfiles_create_hardlink"
+    fn create_symlink(link: [u8], target: [u8], dir: bool) -> i32 = "bloodfiles_create_symlink"
+    fn now_ms() -> i64 = "bloodfiles_now_ms"
+}
+
+pub shareable extern service WinShell {
+    fn known_folder(id: u32, mut out: [u8]) -> i32 = "bloodfiles_known_folder"
+    fn drives(mut out: [u8]) -> i32 = "bloodfiles_drives"
+    fn volume_info(root: [u8], mut out: [u8]) -> i32 = "bloodfiles_volume_info"
+    fn shell_execute(path: [u8], verb: [u8], args: [u8], admin: bool) -> i32 = "bloodfiles_shell_execute"
+    fn open_properties(path: [u8]) -> i32 = "bloodfiles_open_properties"
+    fn clipboard_set_files(paths: [u8], cut: bool) -> i32 = "bloodfiles_clipboard_set_files"
+    fn clipboard_get_files(mut out: [u8], mut cut: i32) -> i32 = "bloodfiles_clipboard_get_files"
+    fn clipboard_set_text(text: [u8]) -> i32 = "bloodfiles_clipboard_set_text"
+    fn clipboard_get_text(mut out: [u8]) -> i32 = "bloodfiles_clipboard_get_text"
+    fn format_dialog(root: [u8]) -> i32 = "bloodfiles_format_dialog"
+    fn eject_drive(root: [u8]) -> i32 = "bloodfiles_eject_drive"
+    fn wsl_distros(mut out: [u8]) -> i32 = "bloodfiles_wsl_distros"
+    fn network_locations(mut out: [u8]) -> i32 = "bloodfiles_network_locations"
+    fn security_info(path: [u8], mut out: [u8]) -> i32 = "bloodfiles_security_info"
+    fn security_set_owner(path: [u8], sid: [u8]) -> i32 = "bloodfiles_security_set_owner"
+    fn security_add_ace(path: [u8], sid: [u8], allow: bool) -> i32 = "bloodfiles_security_add_ace"
+    fn security_remove_ace(path: [u8], index: u32) -> i32 = "bloodfiles_security_remove_ace"
+    fn signature_info(path: [u8], mut out: [u8]) -> i32 = "bloodfiles_signature_info"
+    fn file_icon(path: [u8], size: u32, mut out: [u8], mut w: i32, mut h: i32) -> i32 = "bloodfiles_file_icon"
+    fn set_wallpaper(path: [u8]) -> i32 = "bloodfiles_set_wallpaper"
+}
+
+pub fn parse_string_array(json: str) -> Vec<str> {
+    let out: Vec<str> = []
+    try {
+        let c = std.json.Cursor.new(std.bytes.of_str(json))
+        while true {
+            match c.next_elem()? {
+                .Some(e) => out.push(e.as_str()?),
+                .None => break,
+            }
+        }
+    } catch { std.json.Bad { .. } => {} }
+    out
+}
+
+pub fn native_str(bytes: Vec<u8>, n: i32) -> str {
+    if n <= 0 { return "" }
+    let len = n.to_u64()
+    if len > bytes.len() { return "" }
+    std.text.from_utf8_lossy(bytes[0..len].to_vec())
+}
+
+pub fn win_list_dir_json(path: str) -> str needs { WinFs } {
+    let sizes: [u64; 3] = [131072, 1048576, 8388608]
+    for size in sizes {
+        let buf: Vec<u8> = Vec.filled<u8>(size, 0)
+        let n = WinFs.list_dir(std.bytes.of_str(path), mut buf)
+        if n == -2 { continue }
+        if n <= 0 { return "" }
+        return native_str(buf, n)
+    }
+    ""
+}
+
+pub fn win_stat_json(path: str) -> str needs { WinFs } {
+    let buf: Vec<u8> = Vec.filled<u8>(4096, 0)
+    let n = WinFs.stat(std.bytes.of_str(path), mut buf)
+    if n <= 0 { return "" }
+    native_str(buf, n)
+}
+
+pub fn win_known_folder(id: u32) -> str needs { WinShell } {
+    let buf: Vec<u8> = Vec.filled<u8>(1024, 0)
+    let n = WinShell.known_folder(id, mut buf)
+    if n <= 0 { return "" }
+    native_str(buf, n)
+}
+
+pub fn win_drives_json() -> str needs { WinShell } {
+    let buf: Vec<u8> = Vec.filled<u8>(65536, 0)
+    let n = WinShell.drives(mut buf)
+    if n <= 0 { return "" }
+    native_str(buf, n)
+}
+
+pub fn win_volume_info_json(root: str) -> str needs { WinShell } {
+    let buf: Vec<u8> = Vec.filled<u8>(4096, 0)
+    let n = WinShell.volume_info(std.bytes.of_str(root), mut buf)
+    if n <= 0 { return "" }
+    native_str(buf, n)
+}
+
+pub fn win_clipboard_files() -> (Vec<str>, bool) needs { WinShell } {
+    let buf: Vec<u8> = Vec.filled<u8>(65536, 0)
+    let cut: i32 = 0
+    let n = WinShell.clipboard_get_files(mut buf, mut cut)
+    let paths: Vec<str> = []
+    if n > 0 {
+        let json = native_str(buf, n)
+        paths = parse_string_array(json)
+    }
+    (paths, cut != 0)
+}
+
+pub fn win_clipboard_text() -> str needs { WinShell } {
+    let buf: Vec<u8> = Vec.filled<u8>(65536, 0)
+    let n = WinShell.clipboard_get_text(mut buf)
+    if n <= 0 { return "" }
+    native_str(buf, n)
+}
+
+pub fn win_security_json(path: str) -> str needs { WinShell } {
+    let buf: Vec<u8> = Vec.filled<u8>(65536, 0)
+    let n = WinShell.security_info(std.bytes.of_str(path), mut buf)
+    if n <= 0 { return "" }
+    native_str(buf, n)
+}
+
+pub fn win_signature_json(path: str) -> str needs { WinShell } {
+    let buf: Vec<u8> = Vec.filled<u8>(8192, 0)
+    let n = WinShell.signature_info(std.bytes.of_str(path), mut buf)
+    if n <= 0 { return "" }
+    native_str(buf, n)
+}
+
+pub fn win_wsl_json() -> str needs { WinShell } {
+    let buf: Vec<u8> = Vec.filled<u8>(65536, 0)
+    let n = WinShell.wsl_distros(mut buf)
+    if n <= 0 { return "" }
+    native_str(buf, n)
+}
+
+pub fn win_network_json() -> str needs { WinShell } {
+    let buf: Vec<u8> = Vec.filled<u8>(65536, 0)
+    let n = WinShell.network_locations(mut buf)
+    if n <= 0 { return "" }
+    native_str(buf, n)
+}
+
+pub fn win_recycle_info_json() -> str needs { WinFs } {
+    let buf: Vec<u8> = Vec.filled<u8>(1024, 0)
+    let n = WinFs.recycle_info(mut buf)
+    if n <= 0 { return "" }
+    native_str(buf, n)
+}
+
+pub fn win_recycle_list_json() -> str needs { WinFs } {
+    let buf: Vec<u8> = Vec.filled<u8>(1048576, 0)
+    let n = WinFs.recycle_list(mut buf)
+    if n <= 0 { return "" }
+    native_str(buf, n)
+}
+
+pub fn win_ads_list(path: str) -> Vec<str> needs { WinFs } {
+    let buf: Vec<u8> = Vec.filled<u8>(65536, 0)
+    let n = WinFs.ads_list(std.bytes.of_str(path), mut buf)
+    if n <= 0 { return Vec.new() }
+    let json = native_str(buf, n)
+    parse_string_array(json)
+}
+
+pub fn win_ads_read(path: str) -> Vec<u8> needs { WinFs } {
+    let sizes: [u64; 2] = [262144, 4194304]
+    for size in sizes {
+        let buf: Vec<u8> = Vec.filled<u8>(size, 0)
+        let n = WinFs.ads_read(std.bytes.of_str(path), mut buf)
+        if n == -2 { continue }
+        if n <= 0 { return Vec.new() }
+        return buf[0..n.to_u64()].to_vec()
+    }
+    Vec.new()
+}
+
+pub fn win_symlink_target(path: str) -> str needs { WinFs } {
+    let buf: Vec<u8> = Vec.filled<u8>(4096, 0)
+    let n = WinFs.symlink_target(std.bytes.of_str(path), mut buf)
+    if n <= 0 { return "" }
+    native_str(buf, n)
+}
+
+pub fn win_long_path(path: str) -> str needs { WinFs } {
+    let buf: Vec<u8> = Vec.filled<u8>(4096, 0)
+    let n = WinFs.long_path(std.bytes.of_str(path), mut buf)
+    if n <= 0 { return path.clone() }
+    native_str(buf, n)
+}
+
+pub fn win_watch_poll(handle: u64) -> str needs { WinFs } {
+    let buf: Vec<u8> = Vec.filled<u8>(262144, 0)
+    let n = WinFs.watch_poll(handle, mut buf)
+    if n <= 0 { return "" }
+    native_str(buf, n)
+}

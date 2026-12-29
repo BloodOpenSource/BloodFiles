@@ -1,0 +1,813 @@
+/// Core Files domain model: file items, drives, tags, navigation, settings,
+/// actions, dialogs and preview records. Mirrors the data models and enums in
+/// `src/Files.App/Data` and `src/Files.Shared/Models`.
+namespace files
+
+pub const APP_NAME: str = "BloodFiles"
+pub const APP_VERSION: str = "0.1.0"
+pub const FILES_UPSTREAM_VERSION: str = "files-community/Files"
+pub const FILES_REFERENCE_COMMIT: str = "7bf22234d"
+
+/// The kind of an item shown in a file view or sidebar.
+@derive(std.Json, Copy, Eq, Show)
+pub enum FileKind {
+    File
+    Folder
+    Drive
+    Network
+    RecycleBin
+    Library
+    Alias
+    Symlink
+    Unknown
+}
+
+/// The layout modes of `FolderLayoutModes`.
+@derive(std.Json, Copy, Eq, Show)
+pub enum LayoutMode {
+    Details
+    List
+    Cards
+    Columns
+    Grid
+    Adaptive
+}
+
+/// The columns of the Details layout (`DetailsLayoutColumnIds`).
+@derive(Copy, Eq, Show)
+pub enum ColumnId {
+    Name
+    DateModified
+    DateCreated
+    Type
+    Size
+    GitStatus
+    GitLastCommitDate
+    GitLastCommitMessage
+    GitCommitAuthor
+    GitLastCommitSha
+    FileTag
+    DateDeleted
+    Path
+    OriginalPath
+    SyncStatus
+}
+
+/// The sort options of `SortOption`.
+@derive(std.Json, Copy, Eq, Show)
+pub enum SortOption {
+    Name
+    DateModified
+    DateCreated
+    Size
+    FileType
+    SyncStatus
+    FileTag
+    OriginalFolder
+    DateDeleted
+    Path
+    Property
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum SortDirection {
+    Ascending
+    Descending
+}
+
+/// The grouping options of `GroupOption`.
+@derive(std.Json, Copy, Eq, Show)
+pub enum GroupOption {
+    None
+    Name
+    DateModified
+    DateCreated
+    Size
+    FileType
+    SyncStatus
+    FileTag
+    OriginalFolder
+    DateDeleted
+    FolderPath
+    Property
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum GroupByDateUnit {
+    Year
+    Month
+    Day
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum ArchiveFormat {
+    Zip
+    SevenZip
+    Tar
+    GZip
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum CompressionLevel {
+    Ultra
+    High
+    Normal
+    Low
+    Fast
+    None
+}
+
+/// Conflict handling choices from `FileNameConflictResolveOptionType`.
+@derive(std.Json, Copy, Eq, Show)
+pub enum ConflictResolution {
+    GenerateNewName
+    ReplaceExisting
+    Skip
+    None
+}
+
+/// `DeleteConfirmationPolicies`.
+@derive(std.Json, Copy, Eq, Show)
+pub enum DeletePolicy {
+    Always
+    PermanentOnly
+    Never
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum SingleClickMode {
+    Never
+    OnlyForTouch
+    OnlyForMouse
+    Always
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum SizeUnit {
+    Binary
+    Decimal
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum ThemeMode {
+    Default
+    Light
+    Dark
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum InfoPaneTab {
+    Details
+    Preview
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum PaneArrangement {
+    Horizontal
+    Vertical
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum DateTimeFormat {
+    Application
+    System
+    Universal
+}
+
+/// `FileOperationType`.
+@derive(Copy, Eq, Show)
+pub enum FileOperationKind {
+    CreateNew
+    Rename
+    Copy
+    Move
+    Extract
+    Recycle
+    Restore
+    Delete
+    CreateLink
+    Prepare
+    Compressed
+    Git
+    InstallFont
+}
+
+/// `SettingsPageKind`.
+@derive(Copy, Eq, Show)
+pub enum SettingsPage {
+    General
+    Appearance
+    Layout
+    Folders
+    Actions
+    Tags
+    DevTools
+    Advanced
+    About
+}
+
+/// Preview renderers from `ViewModels/UserControls/Previews`.
+@derive(std.Json, Copy, Eq, Show)
+pub enum PreviewKind {
+    None
+    Text
+    Code
+    Markdown
+    Html
+    Image
+    Media
+    Pdf
+    RichText
+    Document
+    Folder
+    Archive
+    Shortcut
+    Shell
+    Basic
+    Unsupported
+}
+
+/// Git working-tree status of a file (`LibGit2Sharp.ChangeKind` subset).
+@derive(std.Json, Copy, Eq, Show)
+pub enum GitChange {
+    Unmodified
+    Added
+    Modified
+    Deleted
+    Renamed
+    Untracked
+    Conflicted
+    Ignored
+}
+
+/// Drive categories matching `System.IO.DriveType` plus cloud drives.
+@derive(std.Json, Copy, Eq, Show)
+pub enum DriveKind {
+    Unknown
+    NoRootDirectory
+    Removable
+    Fixed
+    Network
+    CdRom
+    Ram
+    Cloud
+}
+
+/// Sidebar sections from the Files navigation pane.
+@derive(std.Json, Copy, Eq, Show)
+pub enum SidebarSection {
+    Home
+    Pinned
+    Library
+    Drives
+    CloudDrives
+    Network
+    Wsl
+    FileTags
+    RecycleBin
+}
+
+/// Action categories from `ActionCategory`.
+@derive(std.Json, Copy, Eq, Show)
+pub enum ActionCategory {
+    Unspecified
+    Archive
+    Display
+    Edit
+    FileSystem
+    Grouping
+    Git
+    Image
+    Install
+    Layout
+    Media
+    Navigation
+    Create
+    Open
+    Run
+    Selection
+    Show
+    Sorting
+    Start
+    Window
+    Theme
+    DualPane
+}
+
+/// Dialog kinds hosted by the main window.
+@derive(std.Json, Copy, Eq, Show)
+pub enum DialogKind {
+    None
+    AddItem
+    CreateShortcut
+    BulkRename
+    Compress
+    Decompress
+    Conflict
+    Dynamic
+    FileTooLarge
+    FolderAlias
+    KeyBinding
+    Rename
+    DeleteConfirm
+    Properties
+    Settings
+    CommandPalette
+    GitClone
+    GitBranch
+    Error
+    PreviewPopup
+    CreateAlternateDataStream
+}
+
+/// Status center item kinds.
+@derive(std.Json, Copy, Eq, Show)
+pub enum StatusItemKind {
+    Info
+    Create
+    Copy
+    Move
+    Delete
+    Recycle
+    Restore
+    Extract
+    Compress
+    Git
+    Error
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum StatusItemState {
+    Running
+    Completed
+    Failed
+    Cancelled
+}
+
+/// File system result flags from `FileSystemStatusCode`.
+pub const FS_STATUS_SUCCESS: u32 = 0
+pub const FS_STATUS_GENERIC: u32 = 1
+pub const FS_STATUS_UNAUTHORIZED: u32 = 2
+pub const FS_STATUS_NOT_FOUND: u32 = 4
+pub const FS_STATUS_IN_USE: u32 = 8
+pub const FS_STATUS_NAME_TOO_LONG: u32 = 16
+pub const FS_STATUS_ALREADY_EXISTS: u32 = 32
+pub const FS_STATUS_NOT_A_FOLDER: u32 = 64
+pub const FS_STATUS_NOT_A_FILE: u32 = 128
+pub const FS_STATUS_READ_ONLY: u32 = 256
+pub const FS_STATUS_PROPERTY_LOSS: u32 = 512
+pub const FS_STATUS_IN_PROGRESS: u32 = 1024
+pub const FS_STATUS_FILE_TOO_LARGE: u32 = 2048
+
+/// A listed file system item (`ListedItem`).
+@derive(std.Json)
+pub struct FileItem {
+    pub name: str = ""
+    pub path: str = ""
+    pub kind: FileKind = .File
+    pub size: u64 = 0
+    pub created_ms: i64 = 0
+    pub modified_ms: i64 = 0
+    pub accessed_ms: i64 = 0
+    pub hidden: bool = false
+    pub system: bool = false
+    pub readonly: bool = false
+    pub is_symlink: bool = false
+    pub attrs: u64 = 0
+    pub sync_status: str = ""
+    pub extension: str = ""
+    pub mime: str = ""
+    pub tags: Vec<str> = Vec.new()
+    pub item_count: u64 = 0
+    pub original_path: str = ""
+    pub recycle_meta: str = ""
+    pub deleted_ms: i64 = 0
+    pub git_status: GitChange = .Unmodified
+    pub git_commit_date_ms: i64 = 0
+    pub git_commit_message: str = ""
+    pub git_commit_author: str = ""
+    pub git_commit_sha: str = ""
+}
+
+pub fn FileItem.is_folder(i: FileItem) -> bool {
+    i.kind == .Folder || i.kind == .Drive || i.kind == .Library || i.kind == .Alias
+}
+
+pub fn FileItem.is_drive(i: FileItem) -> bool {
+    i.kind == .Drive
+}
+
+pub fn FileItem.display_name(i: FileItem, show_extensions: bool) -> str {
+    if i.is_folder() || show_extensions { return i.name.clone() }
+    let ext = path_extension(i.name)
+    if ext.len() == 0 || i.name.len() <= ext.len() { return i.name.clone() }
+    i.name[0..(i.name.len() - ext.len())].clone()
+}
+
+pub fn FileItem.extension_lower(i: FileItem) -> str {
+    let ext = if i.extension.len() > 0 { i.extension.clone() } else { path_extension(i.name) }
+    ascii_lower(ext)
+}
+
+pub fn FileItem.type_label(i: FileItem) -> str {
+    if i.kind == .Folder { return "File folder" }
+    if i.kind == .Drive { return "Drive" }
+    if i.kind == .Library { return "Library" }
+    if i.kind == .Alias { return "Folder alias" }
+    if i.kind == .Symlink { return "Symbolic link" }
+    if i.kind == .RecycleBin { return "Recycle Bin" }
+    if i.kind == .Network { return "Network location" }
+    let ext = i.extension_lower()
+    if ext.len() == 0 { return "File" }
+    let label = ext[1..ext.len()].clone()
+    label_upper_first(label)
+}
+
+/// The sort and grouping configuration of a file view (`SortOption`, `GroupOption`).
+@derive(Copy, Eq, Show)
+pub struct SortSpec {
+    pub option: SortOption = .Name
+    pub direction: SortDirection = .Ascending
+    pub folders_first: bool = false
+    pub files_first: bool = false
+    pub group: GroupOption = .None
+    pub group_direction: SortDirection = .Ascending
+    pub group_by_date: GroupByDateUnit = .Year
+}
+
+/// Filter state of a file view (search box and display toggles).
+pub struct FilterSpec {
+    pub query: str = ""
+    pub show_hidden: bool = false
+    pub show_system: bool = false
+    pub show_dotfiles: bool = true
+    pub show_extensions: bool = true
+    pub folders_only: bool = false
+    pub files_only: bool = false
+    pub extension_filter: str = ""
+    pub tag_filter: str = ""
+}
+
+pub fn FilterSpec.is_active(f: FilterSpec) -> bool {
+    f.query.len() > 0 || f.folders_only || f.files_only || f.extension_filter.len() > 0 || f.tag_filter.len() > 0
+}
+
+/// A file item group (`IGroupedCollection`).
+@derive(std.Json)
+pub struct ItemGroup {
+    pub label: str = ""
+    pub key: str = ""
+    pub items: Vec<FileItem> = Vec.new()
+}
+
+/// A tag definition (`TagViewModel`).
+@derive(std.Json, Eq, Show)
+pub struct Tag {
+    pub name: str = ""
+    pub color: str = "#0078D4"
+    pub uid: str = ""
+}
+
+/// A path-to-tags assignment persisted by the tag registry.
+@derive(std.Json, Show)
+pub struct TagAssignment {
+    pub path: str = ""
+    pub uids: Vec<str> = Vec.new()
+}
+
+/// A folder alias (`FolderAliasItem`).
+@derive(std.Json, Eq, Show)
+pub struct FolderAlias {
+    pub name: str = ""
+    pub path: str = ""
+}
+
+/// A drive or volume (`DriveItem` / `VolumeInfo`).
+@derive(std.Json, Show)
+pub struct DriveInfo {
+    pub root: str = ""
+    pub label: str = ""
+    pub kind: DriveKind = .Unknown
+    pub total_bytes: u64 = 0
+    pub free_bytes: u64 = 0
+    pub file_system: str = ""
+    pub ready: bool = true
+    pub ejectable: bool = false
+    pub is_system: bool = false
+}
+
+pub fn DriveInfo.used_bytes(d: DriveInfo) -> u64 {
+    if d.total_bytes > d.free_bytes { d.total_bytes - d.free_bytes } else { 0 }
+}
+
+pub fn DriveInfo.is_network(d: DriveInfo) -> bool {
+    d.kind == .Network
+}
+
+pub fn DriveInfo.is_removable(d: DriveInfo) -> bool {
+    d.kind == .Removable || d.kind == .CdRom
+}
+
+/// A sidebar entry (`INavigationControlItem` implementations).
+@derive(std.Json)
+pub struct SidebarEntry {
+    pub id: str = ""
+    pub label: str = ""
+    pub path: str = ""
+    pub kind: FileKind = .Folder
+    pub section: SidebarSection = .Pinned
+    pub icon: str = ""
+    pub color: str = ""
+    pub pinned: bool = false
+    pub expanded: bool = true
+    pub children: Vec<SidebarEntry> = Vec.new()
+}
+
+/// A breadcrumb segment (`PathBoxItem`).
+@derive(std.Json, Eq, Show)
+pub struct PathCrumb {
+    pub name: str = ""
+    pub path: str = ""
+    pub is_root: bool = false
+}
+
+/// A home page widget item (`WidgetCardItem`).
+@derive(std.Json)
+pub struct WidgetItem {
+    pub title: str = ""
+    pub subtitle: str = ""
+    pub path: str = ""
+    pub meta: str = ""
+    pub color: str = ""
+}
+
+/// A home page widget (`WidgetContainerItem`).
+@derive(std.Json)
+pub struct WidgetCard {
+    pub id: str = ""
+    pub title: str = ""
+    pub icon: str = ""
+    pub expanded: bool = true
+    pub items: Vec<WidgetItem> = Vec.new()
+}
+
+/// Git repository information for a folder.
+@derive(std.Json)
+pub struct GitInfo {
+    pub repo_root: str = ""
+    pub branch: str = ""
+    pub status: GitChange = .Unmodified
+    pub status_label: str = ""
+    pub last_commit_date_ms: i64 = 0
+    pub last_commit_message: str = ""
+    pub last_commit_author: str = ""
+    pub last_commit_sha: str = ""
+    pub ahead: u64 = 0
+    pub behind: u64 = 0
+    pub detached: bool = false
+}
+
+/// A git branch (`BranchItem`).
+@derive(std.Json)
+pub struct GitBranch {
+    pub name: str = ""
+    pub is_head: bool = false
+    pub is_remote: bool = false
+    pub tip_sha: str = ""
+    pub tip_message: str = ""
+    pub tip_time_ms: i64 = 0
+}
+
+/// A mapped or discovered network location.
+@derive(std.Json)
+pub struct NetworkLocation {
+    pub name: str = ""
+    pub path: str = ""
+    pub kind: str = "share"
+    pub reachable: bool = true
+}
+
+/// A WSL distribution from the Windows registry.
+@derive(std.Json)
+pub struct WslDistro {
+    pub name: str = ""
+    pub base_path: str = ""
+    pub default: bool = false
+}
+
+/// An action definition from `Actions/*Action.cs`.
+@derive(std.Json)
+pub struct ActionDef {
+    pub code: str = ""
+    pub label: str = ""
+    pub category: ActionCategory = .Unspecified
+    pub shortcut: str = ""
+    pub description: str = ""
+    pub icon: str = ""
+}
+
+/// A user key binding (`ActionWithParameterItem`).
+@derive(std.Json, Eq, Show)
+pub struct KeyBinding {
+    pub command_code: str = ""
+    pub command_parameter: str = ""
+    pub key_binding: str = ""
+}
+
+/// A toolbar item entry (`ToolbarItemSettingsEntry`).
+@derive(std.Json, Eq, Show)
+pub struct ToolbarItem {
+    pub command_code: str = ""
+    pub command_group: str = ""
+    pub show_icon: bool = true
+    pub show_label: bool = false
+}
+
+/// A generic dialog form model used by the UI and CLI.
+@derive(std.Json)
+pub struct DialogModel {
+    pub kind: DialogKind = .None
+    pub title: str = ""
+    pub message: str = ""
+    pub input: str = ""
+    pub input2: str = ""
+    pub input3: str = ""
+    pub options: Vec<str> = Vec.new()
+    pub selected: u64 = 0
+    pub paths: Vec<str> = Vec.new()
+    pub error: str = ""
+    pub confirm_label: str = "OK"
+    pub cancel_label: str = "Cancel"
+}
+
+/// A status center entry (`StatusCenterItem`).
+@derive(std.Json)
+pub struct StatusItem {
+    pub id: u64 = 0
+    pub kind: StatusItemKind = .Info
+    pub title: str = ""
+    pub detail: str = ""
+    pub state: StatusItemState = .Running
+    pub progress: f32 = 0.0
+    pub bytes_done: u64 = 0
+    pub bytes_total: u64 = 0
+    pub speed_bps: u64 = 0
+    pub eta_ms: u64 = 0
+    pub started_ms: i64 = 0
+    pub finished_ms: i64 = 0
+    pub error: str = ""
+}
+
+/// A property row (`FileProperty`).
+@derive(std.Json)
+pub struct PropertyItem {
+    pub label: str = ""
+    pub value: str = ""
+}
+
+/// A property section (`FilePropertySection`).
+@derive(std.Json)
+pub struct PropertySection {
+    pub title: str = ""
+    pub items: Vec<PropertyItem> = Vec.new()
+}
+
+/// A hash row (`HashInfoItem`).
+@derive(std.Json)
+pub struct HashInfo {
+    pub algorithm: str = ""
+    pub value: str = ""
+    pub selected: bool = false
+    pub calculated: bool = false
+}
+
+/// An access control entry (`AccessControlEntry`).
+@derive(std.Json)
+pub struct AccessEntry {
+    pub principal: str = ""
+    pub sid: str = ""
+    pub entry_type: str = "Allow"
+    pub rights: str = ""
+    pub flags: str = ""
+}
+
+/// Security descriptor summary (`SecurityPage` / `SecurityAdvancedPage`).
+@derive(std.Json)
+pub struct SecurityInfo {
+    pub owner: str = ""
+    pub owner_sid: str = ""
+    pub group: str = ""
+    pub entries: Vec<AccessEntry> = Vec.new()
+    pub can_write: bool = true
+    pub error: str = ""
+}
+
+/// Authenticode signature summary (`SignaturesPage`).
+@derive(std.Json)
+pub struct SignatureInfo {
+    pub status: str = "NotSigned"
+    pub signer: str = ""
+    pub issuer: str = ""
+    pub timestamp_ms: i64 = 0
+    pub message: str = ""
+}
+
+/// File preview payload (`BasePreviewModel` subclasses).
+@derive(std.Json)
+pub struct PreviewData {
+    pub kind: PreviewKind = .None
+    pub title: str = ""
+    pub path: str = ""
+    pub text: str = ""
+    pub lines: Vec<str> = Vec.new()
+    pub metadata: Vec<PropertyItem> = Vec.new()
+    pub image_width: u32 = 0
+    pub image_height: u32 = 0
+    pub truncated: bool = false
+    pub message: str = ""
+    pub encoding: str = "UTF-8"
+}
+
+/// Combined properties page payload (`MainPropertiesPage`).
+@derive(std.Json)
+pub struct PropertiesData {
+    pub title: str = ""
+    pub subtitle: str = ""
+    pub icon: str = "file"
+    pub sections: Vec<PropertySection> = Vec.new()
+    pub hashes: Vec<HashInfo> = Vec.new()
+    pub security: SecurityInfo = SecurityInfo {}
+    pub signature: SignatureInfo = SignatureInfo {}
+    pub compatibility: Vec<PropertyItem> = Vec.new()
+    pub customization: Vec<PropertyItem> = Vec.new()
+    pub shortcut: Vec<PropertyItem> = Vec.new()
+}
+
+/// Per-tab navigation session persisted by `GeneralSettingsService`.
+@derive(std.Json, Show)
+pub struct SessionTab {
+    pub path: str = ""
+    pub history: Vec<str> = Vec.new()
+    pub history_index: u64 = 0
+    pub layout: LayoutMode = .Details
+    pub sort_option: SortOption = .Name
+    pub sort_direction: SortDirection = .Ascending
+    pub group: GroupOption = .None
+    pub search: str = ""
+}
+
+/// A persisted window session.
+@derive(std.Json, Show)
+pub struct SessionState {
+    pub tabs: Vec<SessionTab> = Vec.new()
+    pub selected_tab: u64 = 0
+    pub dual_pane: bool = false
+    pub pane_arrangement: PaneArrangement = .Vertical
+    pub sidebar_open: bool = true
+    pub info_pane_open: bool = false
+    pub preview_open: bool = false
+    pub shelf_open: bool = false
+    pub theme: ThemeMode = .Default
+    pub last_path: str = ""
+    pub closed_tabs: Vec<str> = Vec.new()
+    pub recent_files: Vec<str> = Vec.new()
+    pub pinned_paths: Vec<str> = Vec.new()
+    pub previous_searches: Vec<str> = Vec.new()
+    pub archive_locations: Vec<str> = Vec.new()
+}
+
+/// The in-memory tab state used by the shell (`ModernShellPage`/`ColumnShellPage`).
+pub struct TabState {
+    pub id: u64 = 0
+    pub path: str = ""
+    pub title: str = ""
+    pub history: Vec<str> = Vec.new()
+    pub history_index: u64 = 0
+    pub items: Vec<FileItem> = Vec.new()
+    pub visible: Vec<FileItem> = Vec.new()
+    pub groups: Vec<ItemGroup> = Vec.new()
+    pub selected: Vec<u64> = Vec.new()
+    pub focused: i64 = -1
+    pub layout: LayoutMode = .Details
+    pub sort: SortSpec = SortSpec {}
+    pub filter: FilterSpec = FilterSpec {}
+    pub loading: bool = false
+    pub error: str = ""
+    pub scroll_offset: f32 = 0.0
+    pub column_scrolls: Vec<f32> = Vec.new()
+    pub search_active: bool = false
+    pub is_recycle_bin: bool = false
+    pub is_home: bool = false
+    pub is_git_repo: bool = false
+    pub git_branch: str = ""
+    pub git_root: str = ""
+    pub selection: Selection = Selection {}
+}
+
+pub fn SessionTab.new(path: str) -> SessionTab {
+    SessionTab { path: path.clone(), history: [path.clone()], history_index: 0 }
+}
+
+pub fn SessionState.new() -> SessionState {
+    SessionState {}
+}

@@ -1,0 +1,929 @@
+/// Shared action dispatch and dialog commit logic used by both the desktop UI
+/// and the CLI. Mirrors the `IAction` command handlers and dialog view models.
+namespace files
+
+pub fn selected_paths_of(state: AppState) -> Vec<str> {
+    let tab = state_active_tab(state.clone())
+    selection_paths(tab.selection.clone(), tab.visible.clone())
+}
+
+pub fn selected_items_of(state: AppState) -> Vec<FileItem> {
+    let tab = state_active_tab(state.clone())
+    selection_selected_items(tab.selection.clone(), tab.visible.clone())
+}
+
+pub fn primary_selected_of(state: AppState) -> Option<FileItem> {
+    let tab = state_active_tab(state.clone())
+    selection_primary(tab.selection.clone(), tab.visible.clone())
+}
+
+fn set_active_selection(mut app: AppState, sel: Selection) -> () {
+    let idx = state_active_index(app.clone())
+    if idx < app.tabs.len() {
+        app.tabs[idx].selection = sel.clone()
+    }
+}
+
+fn current_tab_path(state: AppState) -> str {
+    let tab = state_active_tab(state)
+    if tab.is_home { return PATH_HOME.clone() }
+    tab.path.clone()
+}
+
+fn active_directory(state: AppState) -> str {
+    let tab = state_active_tab(state)
+    if tab.is_home || tab.is_recycle_bin { return tab.path.clone() }
+    if tab.path.len() == 0 { return PATH_HOME.clone() }
+    tab.path.clone()
+}
+
+fn refresh_after(mut app: AppState, settings: Settings, tags: TagStore) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, WinFs, WinShell } {
+    state_refresh(mut app, settings, tags.clone())
+    let now = now_millis()
+    state_build_widgets(mut app, settings, tags, now)
+}
+
+fn context_for(state: AppState, settings: Settings) -> ActionContext {
+    let tab = state_active_tab(state.clone())
+    let selected = selected_items_of(state.clone())
+    let ctx = ActionContext {}
+    ctx.selection_count = selected.len()
+    ctx.selected_is_single = selected.len() == 1
+    ctx.has_clipboard = state.clipboard_paths.len() > 0
+    ctx.is_recycle_bin = tab.is_recycle_bin
+    ctx.is_home = tab.is_home
+    ctx.is_archive = tab.path.len() > 0 && is_archive_name(file_name(tab.path.clone()))
+    ctx.is_git_repo = tab.is_git_repo
+    ctx.can_go_back = tab_can_back(tab.clone())
+    ctx.can_go_forward = tab_can_forward(tab.clone())
+    ctx.can_undo = state.undo_stack.len() > 0
+    ctx.can_redo = state.redo_stack.len() > 0
+    ctx.has_closed_tabs = state.closed_tabs.len() > 0
+    ctx.dual_pane = state.dual_pane
+    ctx.has_other_tabs = state.tabs.len() > 1
+    let idx = state_active_index(state.clone())
+    ctx.has_tabs_left = idx > 0
+    ctx.has_tabs_right = idx + 1 < state.tabs.len()
+    for it in selected {
+        if it.is_folder() { ctx.folder_count += 1; ctx.has_folder_selected = true }
+        else {
+            ctx.file_count += 1
+            ctx.has_file_selected = true
+            let ext = it.extension_lower()
+            if image_is_editable_name(it.name.clone()) { ctx.has_image_selected = true }
+            if ext == ".ttf" || ext == ".otf" || ext == ".ttc" || ext == ".woff" || ext == ".woff2" { ctx.selected_is_font = true }
+            if ext == ".cer" || ext == ".crt" || ext == ".pfx" || ext == ".p7b" { ctx.selected_is_certificate = true }
+            if ext == ".inf" { ctx.selected_is_inf = true }
+            if ext == ".lnk" { ctx.selected_is_shortcut = true }
+        }
+    }
+    let _ = settings
+    ctx.can_compress = can_compress(selected.clone())
+    ctx.can_extract = can_decompress(selected.clone())
+    ctx
+}
+
+/// Dispatch a Files action code against the shared shell state.
+pub fn dispatch_action(mut app: AppState, mut settings: Settings, mut tags: TagStore, code: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, WinFs, WinShell } {
+    let tab = state_active_tab(app.clone())
+    let selected = selected_items_of(app.clone())
+    let paths = selected_paths_of(app.clone())
+    let dir = active_directory(app.clone())
+    let mut_msg = "".clone()
+    if code == "CopyItem" || code == "CutItem" || code == "CopyItemFromHome" || code == "CopyItemFromSidebar"
+        || code == "CopyItemFromShelf" || code == "CutItemFromShelf" {
+        if paths.len() == 0 { return "Select an item first".clone() }
+        let cut = code == "CutItem" || code == "CutItemFromShelf"
+        let _ = state_copy_to_clipboard(mut app, paths.clone(), cut)
+        mut_msg = if cut { "Cut ${format_count(paths.len())} items".clone() } else { "Copied ${format_count(paths.len())} items".clone() }
+    } else if code == "PasteItem" {
+        let dest = if is_special_path(dir.clone()) { return "Open a folder before pasting".clone() } else { dir.clone() }
+        let summary = state_paste(mut app, dest.clone(), settings.conflicts_resolve_option)
+        if summary.requires_confirmation { mut_msg = "Confirmation required".clone() }
+        else if summary.errors.len() > 0 { mut_msg = summary.errors[0].clone() }
+        else { mut_msg = "Pasted: ${format_operation_summary(summary.clone())}"; refresh_after(mut app, settings, tags.clone()) }
+    } else if code == "PasteItemToSelection" {
+        if selected.len() == 1 && selected[0].is_folder() {
+            let summary = state_paste(mut app, selected[0].path.clone(), settings.conflicts_resolve_option)
+            mut_msg = format_operation_summary(summary.clone())
+            refresh_after(mut app, settings, tags.clone())
+        } else { mut_msg = "Select a folder".clone() }
+    } else if code == "PasteItemAsShortcut" {
+        if is_special_path(dir.clone()) {
+            mut_msg = "Open a folder first".clone()
+        } else if app.clipboard_paths.len() == 0 {
+            mut_msg = "Clipboard is empty".clone()
+        } else {
+            let mut_created = 0u64
+            let mut_failed = 0u64
+            for src in app.clipboard_paths.clone() {
+                let base = file_name(src.clone())
+                let stem = if base.len() > 0 { base.clone() } else { "Shortcut".clone() }
+                let desired = if extension_lower(stem.clone()) == ".lnk" { stem.clone() } else { "${stem}.lnk" }
+                let lnk = unique_available_path(dir.clone(), desired, false)
+                let rc = create_shortcut(lnk.clone(), src.clone(), "".clone(), "".clone(), parent_path(src.clone()) ?? dir.clone())
+                if rc == FS_STATUS_SUCCESS { mut_created += 1 } else { mut_failed += 1 }
+            }
+            if mut_failed > 0 {
+                mut_msg = "Created ${format_count(mut_created)} shortcuts, ${format_count(mut_failed)} failed".clone()
+            } else {
+                mut_msg = "Created ${format_count(mut_created)} shortcuts".clone()
+            }
+            refresh_after(mut app, settings, tags.clone())
+        }
+    } else if code == "DeleteItem" || code == "DeleteItemPermanently" || code == "DeleteItemFromShelf" {
+        let permanent = code == "DeleteItemPermanently"
+        let summary = state_delete(mut app, paths.clone(), permanent, settings.delete_confirmation_policy, false)
+        if summary.requires_confirmation {
+            mut_msg = "Confirm delete".clone()
+        } else if summary.errors.len() > 0 {
+            mut_msg = summary.errors[0].clone()
+        } else {
+            mut_msg = "Deleted ${format_operation_summary(summary.clone())}"
+            refresh_after(mut app, settings, tags.clone())
+        }
+    } else if code == "Rename" {
+        match primary_selected_of(app.clone()) {
+            .Some(it) => { app.dialog = rename_dialog(it.path.clone()); mut_msg = "Rename".clone() },
+            .None => mut_msg = "Select an item to rename".clone(),
+        }
+    } else if code == "CreateFolder" || code == "CreateFile" || code == "AddItem" {
+        if is_special_path(dir.clone()) || is_home_path(dir.clone()) {
+            mut_msg = "Open a folder first".clone()
+        } else if code == "CreateFolder" {
+            app.dialog = new_folder_dialog(dir.clone())
+            mut_msg = "New folder".clone()
+        } else {
+            app.dialog = new_file_dialog(dir.clone())
+            mut_msg = "New file".clone()
+        }
+    } else if code == "OpenItem" {
+        match primary_selected_of(app.clone()) {
+            .Some(it) => {
+                if it.is_folder() || it.kind == .Drive || it.kind == .Library || it.kind == .Alias {
+                    state_navigate(mut app, it.path.clone(), true, settings, tags.clone())
+                    remember_path(mut settings, it.path.clone())
+                    refresh_after(mut app, settings, tags.clone())
+                } else {
+                    let rc = open_item(it.path.clone())
+                    mut_msg = if rc == FS_STATUS_SUCCESS { "Opened ${it.name}" } else { "Could not open ${it.name}" }
+                }
+            },
+            .None => mut_msg = "Select an item".clone(),
+        }
+    } else if code == "OpenInNewTab" || code == "OpenInNewTabFromHome" || code == "OpenInNewTabFromSidebar" {
+        let target = if paths.len() > 0 { paths[0].clone() } else { dir.clone() }
+        let id = state_open_tab(mut app, target.clone())
+        state_refresh(mut app, settings, tags.clone())
+        mut_msg = "Opened tab ${id}"
+    } else if code == "OpenInNewWindow" || code == "OpenInNewWindowFromHome" || code == "OpenInNewWindowFromSidebar" {
+        let target = if paths.len() > 0 { paths[0].clone() } else { dir.clone() }
+        let id = state_open_tab(mut app, target.clone())
+        state_refresh(mut app, settings, tags.clone())
+        mut_msg = "Opened new tab ${id}"
+    } else if code == "OpenInNewPane" || code == "OpenInNewPaneFromHome" || code == "OpenInNewPaneFromSidebar"
+        || code == "OpenInOtherPane" || code == "OpenInOtherPaneFromHome" || code == "OpenInOtherPaneFromSidebar"
+        || code == "OpenCurrentFolderInOtherPane" {
+        let target = if paths.len() > 0 && code != "OpenCurrentFolderInOtherPane" { paths[0].clone() } else { dir.clone() }
+        app.dual_pane = true
+        let mut_other = app.secondary_tab.clone()
+        if mut_other.path.len() == 0 { mut_other = new_tab_state(9000, target.clone()) }
+        tab_navigate(mut mut_other, target.clone(), true)
+        refresh_tab(mut mut_other, settings, tags.clone())
+        app.secondary_tab = mut_other
+        mut_msg = "Opened in other pane".clone()
+    } else if code == "CloseActivePane" {
+        if app.dual_pane { app.dual_pane = false; mut_msg = "Closed pane".clone() }
+    } else if code == "ToggleDualPane" {
+        app.dual_pane = !app.dual_pane
+        if app.dual_pane && app.secondary_tab.path.len() == 0 {
+            app.secondary_tab = new_tab_state(9000, dir.clone())
+            refresh_tab(mut app.secondary_tab, settings, tags.clone())
+        }
+        mut_msg = if app.dual_pane { "Dual pane on".clone() } else { "Dual pane off".clone() }
+    } else if code == "OpenTerminal" || code == "OpenTerminalFromHome" || code == "OpenTerminalFromSidebar" {
+        let rc = open_terminal(if is_special_path(dir.clone()) { home_dir() } else { dir.clone() }, false)
+        mut_msg = if rc == FS_STATUS_SUCCESS { "Opened terminal".clone() } else { "Could not open terminal".clone() }
+    } else if code == "OpenTerminalAsAdmin" {
+        let rc = open_terminal(if is_special_path(dir.clone()) { home_dir() } else { dir.clone() }, true)
+        mut_msg = if rc == FS_STATUS_SUCCESS { "Opened terminal as administrator".clone() } else { "Could not open terminal".clone() }
+    } else if code == "OpenProperties" {
+        state_update_properties(mut app, settings)
+        app.dialog = properties_dialog(if paths.len() > 0 { paths[0].clone() } else { dir.clone() })
+        app.dialog.kind = .Properties
+        mut_msg = "Properties".clone()
+    } else if code == "OpenClassicProperties" {
+        let target = if paths.len() > 0 { paths[0].clone() } else { dir.clone() }
+        let rc = open_properties_dialog(target)
+        mut_msg = if rc == FS_STATUS_SUCCESS { "Opened properties".clone() } else { "Could not open properties".clone() }
+    } else if code == "OpenFileLocation" {
+        if paths.len() > 0 {
+            let rc = open_file_location(paths[0].clone())
+            mut_msg = if rc == FS_STATUS_SUCCESS { "Opened file location".clone() } else { "Could not open file location".clone() }
+        }
+    } else if code == "CopyPath" || code == "CopyItemPath" || code == "CopyPathWithQuotes" || code == "CopyItemPathWithQuotes" {
+        let target = if paths.len() > 0 { paths[0].clone() } else { dir.clone() }
+        let quoted = code == "CopyPathWithQuotes" || code == "CopyItemPathWithQuotes"
+        let rc = copy_path_to_clipboard(target.clone(), quoted)
+        mut_msg = if rc == FS_STATUS_SUCCESS { "Copied path".clone() } else { "Could not copy path".clone() }
+    } else if code == "CreateShortcut" {
+        match primary_selected_of(app.clone()) {
+            .Some(it) => { app.dialog = shortcut_dialog(it.path.clone(), parent_path(it.path.clone()) ?? dir.clone()); mut_msg = "Create shortcut".clone() },
+            .None => mut_msg = "Select an item".clone(),
+        }
+    } else if code == "CreateShortcutFromDialog" {
+        app.dialog = shortcut_dialog(dir.clone(), dir.clone())
+        mut_msg = "Create shortcut".clone()
+    } else if code == "CreateFolderWithSelection" {
+        if paths.len() == 0 { mut_msg = "Select items first".clone() }
+        else {
+            let r = create_folder_with_selection(dir.clone(), selected.clone())
+            mut_msg = if r.status == FS_STATUS_SUCCESS { "Created ${file_name(r.path.clone())}" } else { r.error.clone() }
+            refresh_after(mut app, settings, tags.clone())
+        }
+    } else if code == "CreateAlternateDataStream" {
+        match primary_selected_of(app.clone()) {
+            .Some(it) => {
+                if it.is_folder() {
+                    mut_msg = "Select a file for an alternate data stream".clone()
+                } else {
+                    app.dialog = alternate_stream_dialog(it.path.clone())
+                    mut_msg = "Add alternate data stream".clone()
+                }
+            },
+            .None => mut_msg = "Select a file".clone(),
+        }
+    } else if code == "CompressIntoZip" || code == "CompressIntoSevenZip" || code == "CompressIntoArchive" {
+        if paths.len() == 0 { mut_msg = "Select items to compress".clone() }
+        else {
+            let d = compress_dialog(paths.clone(), settings.clone())
+            if code == "CompressIntoZip" { d.selected = 0 }
+            else if code == "CompressIntoSevenZip" { d.selected = 1 }
+            app.dialog = d
+            mut_msg = "Compress".clone()
+        }
+    } else if code == "DecompressArchiveToChildFolder" {
+        if paths.len() == 1 {
+            let archive = paths[0].clone()
+            let parent = parent_path(archive.clone()) ?? dir.clone()
+            let stem = file_stem(file_name(archive.clone()))
+            let dest = unique_available_path(parent, stem, true)
+            let summary = state_extract(mut app, [archive.clone()], dest, settings.conflicts_resolve_option)
+            mut_msg = if summary.errors.len() > 0 { summary.errors[0].clone() } else { "Extracted".clone() }
+            refresh_after(mut app, settings, tags.clone())
+        } else { mut_msg = "Select one archive".clone() }
+    } else if code == "FlattenFolder" {
+        let summary = flatten_paths(paths.clone())
+        mut_msg = format_operation_summary(summary.clone())
+        refresh_after(mut app, settings, tags.clone())
+    } else if code == "CalculateFolderSize" {
+        match primary_selected_of(app.clone()) {
+            .Some(it) => {
+                let (bytes, count) = calculate_folder_size(it.path.clone(), settings.show_hidden_items, 32)
+                mut_msg = "${format_count(count)} files, ${short_size(bytes, settings.size_unit_format)}"
+            },
+            .None => mut_msg = "Select a folder".clone(),
+        }
+    } else if code == "EmptyRecycleBin" {
+        let rc = empty_recycle_bin()
+        mut_msg = if rc == FS_STATUS_SUCCESS { "Recycle Bin emptied".clone() } else { "Could not empty Recycle Bin".clone() }
+        refresh_after(mut app, settings, tags.clone())
+    } else if code == "RestoreRecycleBin" {
+        let summary = restore_recycle_paths(selected.clone())
+        mut_msg = format_operation_summary(summary.clone())
+        refresh_after(mut app, settings, tags.clone())
+    } else if code == "RestoreAllRecycleBin" {
+        let (ok, fail) = restore_all_recycle_items()
+        if fail > 0 { mut_msg = "Restored ${format_count(ok)} items, ${format_count(fail)} failed" }
+        else { mut_msg = "Restored ${format_count(ok)} items" }
+        refresh_after(mut app, settings, tags.clone())
+    } else if code == "FormatDrive" || code == "FormatDriveFromHome" || code == "FormatDriveFromSidebar" {
+        let target = if paths.len() > 0 { paths[0].clone() } else { dir.clone() }
+        let rc = format_drive(target)
+        mut_msg = if rc == FS_STATUS_SUCCESS { "Format dialog closed".clone() } else { "Could not open format dialog".clone() }
+    } else if code == "PinFolderToSidebar" {
+        if paths.len() == 1 {
+            if !settings.pinned_paths.contains(paths[0].clone()) { settings.pinned_paths.push(paths[0].clone()) }
+            mut_msg = "Pinned to sidebar".clone()
+            refresh_after(mut app, settings, tags.clone())
+        }
+    } else if code == "UnpinFolderToSidebar" {
+        if paths.len() == 1 {
+            let keep: Vec<str> = []
+            for p in settings.pinned_paths { if !path_equals(p.clone(), paths[0].clone()) { keep.push(p.clone()) } }
+            settings.pinned_paths = keep
+            mut_msg = "Unpinned from sidebar".clone()
+            refresh_after(mut app, settings, tags.clone())
+        }
+    } else if code == "PinToStart" || code == "UnpinFromStart" {
+        mut_msg = "Start pinning is handled by Windows".clone()
+    } else if code == "OpenInIDE" || code == "OpenRepoInIDE" {
+        let target = if code == "OpenRepoInIDE" { if tab.git_root.len() > 0 { tab.git_root.clone() } else { dir.clone() } }
+            else if paths.len() > 0 { paths[0].clone() } else { dir.clone() }
+        let rc = open_in_ide(settings.ide_path.clone(), target)
+        mut_msg = if rc == FS_STATUS_SUCCESS { "Opened in ${settings.ide_name}" } else { "Could not open IDE" }
+    } else if code == "EditInNotepad" {
+        if paths.len() > 0 {
+            let rc = shell_execute("notepad.exe", "open", quote_path(paths[0].clone()), false)
+            mut_msg = if rc == FS_STATUS_SUCCESS { "Opened in Notepad".clone() } else { "Could not open Notepad".clone() }
+        }
+    } else if code == "RunAsAdmin" {
+        if paths.len() > 0 {
+            let rc = open_item_admin(paths[0].clone())
+            mut_msg = if rc == FS_STATUS_SUCCESS { "Started as administrator".clone() } else { "Could not run as administrator".clone() }
+        }
+    } else if code == "RunAsAnotherUser" {
+        if paths.len() > 0 {
+            let rc = shell_execute(paths[0].clone(), "runasuser", "", true)
+            mut_msg = if rc == FS_STATUS_SUCCESS { "Started".clone() } else { "Could not start" }
+        }
+    } else if code == "RunWithPowershell" {
+        if paths.len() > 0 {
+            let rc = shell_execute("powershell.exe", "open", "-NoExit -Command & '${paths[0]}'", false)
+            mut_msg = if rc == FS_STATUS_SUCCESS { "Started with PowerShell".clone() } else { "Could not start PowerShell".clone() }
+        }
+    } else if code == "PlayAll" {
+        if paths.len() > 0 {
+            let rc = open_item(paths[0].clone())
+            mut_msg = if rc == FS_STATUS_SUCCESS { "Started playback".clone() } else { "Could not start playback".clone() }
+        } else { mut_msg = "Select media to play".clone() }
+    } else if code == "LaunchPreviewPopup" {
+        match primary_selected_of(app.clone()) {
+            .Some(it) => {
+                app.preview = load_preview(it.path.clone(), 2 * 1024 * 1024, 2000, settings.size_unit_format, settings.date_time_format)
+                app.dialog = preview_popup_dialog(it.path.clone())
+                mut_msg = "Preview".clone()
+            },
+            .None => mut_msg = "Select an item".clone(),
+        }
+    } else if code == "RotateLeft" || code == "RotateRight" || code == "FlipHorizontal" || code == "FlipVertical" {
+        if paths.len() == 0 {
+            mut_msg = "Select an image first".clone()
+        } else if !image_is_editable_name(file_name(paths[0].clone())) {
+            mut_msg = "Selected item is not an image".clone()
+        } else {
+            let target = paths[0].clone()
+            let transform: ImageTransform = if code == "RotateLeft" { .RotateLeft }
+                else if code == "RotateRight" { .RotateRight }
+                else if code == "FlipHorizontal" { .FlipHorizontal }
+                else { .FlipVertical }
+            let suffix = if code == "FlipHorizontal" || code == "FlipVertical" { "flipped".clone() } else { "rotated".clone() }
+            let dest = edited_output_path(target.clone(), suffix)
+            let r = edit_image_file(target.clone(), dest, .Some(transform), .None, .None)
+            if r.status != FS_STATUS_SUCCESS {
+                mut_msg = if r.error.len() > 0 { r.error.clone() } else { "Could not edit image".clone() }
+            } else {
+                let verb = if code == "RotateLeft" || code == "RotateRight" { "Rotated" } else { "Flipped" }
+                if path_equals(r.path.clone(), target.clone()) {
+                    mut_msg = "${verb} ${file_name(r.path.clone())}".clone()
+                } else {
+                    mut_msg = "Saved ${file_name(r.path.clone())} (${r.width} x ${r.height})".clone()
+                }
+                refresh_after(mut app, settings, tags.clone())
+                state_update_preview(mut app, settings.clone())
+            }
+        }
+    } else if code == "SetAsWallpaperBackground" {
+        if paths.len() == 0 || !image_is_editable_name(file_name(paths[0].clone())) {
+            mut_msg = "Select an image first".clone()
+        } else {
+            let rc = set_desktop_wallpaper(paths[0].clone())
+            mut_msg = if rc == FS_STATUS_SUCCESS { "Desktop background updated".clone() } else { "Could not set desktop background".clone() }
+        }
+    } else if code == "SetAsSlideshowBackground" || code == "SetAsLockscreenBackground" || code == "SetAsAppBackground" {
+        mut_msg = "Use Windows Settings to change the background".clone()
+    } else if code == "InstallFont" || code == "InstallInfDriver" || code == "InstallCertificate" {
+        let target = if paths.len() > 0 { paths[0].clone() } else { dir.clone() }
+        let rc = open_properties_dialog(target)
+        mut_msg = if rc == FS_STATUS_SUCCESS { "Opened item properties".clone() } else { "Could not open item properties".clone() }
+    } else if code == "ShareItem" {
+        mut_msg = "Sharing is handled by Windows Explorer".clone()
+    } else if code == "RemoveTags" {
+        for p in paths.clone() {
+            set_tags(mut tags, p.clone(), [])
+        }
+        mut_msg = "Removed tags".clone()
+        refresh_after(mut app, settings, tags.clone())
+    } else if code == "ToggleDeletePolicy" {
+        let next: DeletePolicy = match settings.delete_confirmation_policy {
+            .Always => .PermanentOnly,
+            .PermanentOnly => .Never,
+            .Never => .Always,
+        }
+        settings.delete_confirmation_policy = next
+        mut_msg = "Delete confirmation: ${next}"
+    } else if code == "ToggleConflictPolicy" {
+        let next: ConflictResolution = match settings.conflicts_resolve_option {
+            .GenerateNewName => .ReplaceExisting,
+            .ReplaceExisting => .Skip,
+            .Skip => .None,
+            .None => .GenerateNewName,
+        }
+        settings.conflicts_resolve_option = next
+        mut_msg = "Conflict resolution: ${next}"
+    } else if code == "ToggleSizeUnit" {
+        settings.size_unit_format = if settings.size_unit_format == .Binary { .Decimal } else { .Binary }
+        mut_msg = "Size units: ${settings.size_unit_format}"
+    } else if code == "ToggleArchiveFormat" {
+        let next: ArchiveFormat = match settings.archive_formats_option {
+            .Zip => .SevenZip,
+            .SevenZip => .Tar,
+            .Tar => .GZip,
+            .GZip => .Zip,
+        }
+        settings.archive_formats_option = next
+        mut_msg = "Archive format: ${next}"
+    } else if code == "ToggleCompressionLevel" {
+        let next: CompressionLevel = match settings.archive_compression_levels_option {
+            .Normal => .High,
+            .High => .Ultra,
+            .Ultra => .Low,
+            .Low => .Fast,
+            .Fast => .None,
+            .None => .Normal,
+        }
+        settings.archive_compression_levels_option = next
+        mut_msg = "Compression level: ${next}"
+    } else if code == "ToggleDateTimeFormat" {
+        let next: DateTimeFormat = match settings.date_time_format {
+            .Application => .System,
+            .System => .Universal,
+            .Universal => .Application,
+        }
+        settings.date_time_format = next
+        mut_msg = "Date format: ${next}"
+        refresh_after(mut app, settings, tags.clone())
+    } else if code == "ToggleSortDirection" {
+        settings.default_directory_sort_direction = if settings.default_directory_sort_direction == .Ascending { .Descending } else { .Ascending }
+        mut_msg = "Sort direction: ${settings.default_directory_sort_direction}"
+    } else if code == "ToggleShowProtectedSystemFiles" {
+        settings.show_protected_system_files = !settings.show_protected_system_files
+        mut_msg = if settings.show_protected_system_files { "Protected system files shown".clone() } else { "Protected system files hidden".clone() }
+        refresh_after(mut app, settings, tags.clone())
+    } else if code == "ToggleThumbnails" {
+        settings.show_thumbnails = !settings.show_thumbnails
+        mut_msg = if settings.show_thumbnails { "Thumbnails shown".clone() } else { "Thumbnails hidden".clone() }
+    } else if code == "ToggleSmoothScrolling" {
+        settings.enable_smooth_scrolling = !settings.enable_smooth_scrolling
+        mut_msg = "Smooth scrolling toggled".clone()
+    } else if code == "ToggleNaturalLanguageSearch" {
+        settings.enable_natural_language_search = !settings.enable_natural_language_search
+        mut_msg = "Natural language search toggled".clone()
+    } else if code == "ToggleCalculateFolderSizes" {
+        settings.calculate_folder_sizes = !settings.calculate_folder_sizes
+        mut_msg = "Folder size calculation toggled".clone()
+    } else if code == "ToggleQuickAccessWidget" {
+        settings.show_quick_access_widget = !settings.show_quick_access_widget
+        mut_msg = "Quick access widget toggled".clone()
+        refresh_after(mut app, settings, tags.clone())
+    } else if code == "ToggleRecentFilesWidget" {
+        settings.show_recent_files_widget = !settings.show_recent_files_widget
+        mut_msg = "Recent files widget toggled".clone()
+        refresh_after(mut app, settings, tags.clone())
+    } else if code == "ToggleDrivesWidget" {
+        settings.show_drives_widget = !settings.show_drives_widget
+        mut_msg = "Drives widget toggled".clone()
+        refresh_after(mut app, settings, tags.clone())
+    } else if code == "ToggleStatusBar" {
+        settings.show_status_bar = !settings.show_status_bar
+        mut_msg = "Status bar toggled".clone()
+    } else if code == "ToggleSidebar" {
+        settings.is_sidebar_open = !settings.is_sidebar_open
+        app.sidebar_open = settings.is_sidebar_open
+        mut_msg = if settings.is_sidebar_open { "Sidebar shown".clone() } else { "Sidebar hidden".clone() }
+    } else if code == "ToggleInfoPane" {
+        settings.is_info_pane_enabled = !settings.is_info_pane_enabled
+        app.info_pane_open = settings.is_info_pane_enabled
+        mut_msg = if app.info_pane_open { "Info pane shown".clone() } else { "Info pane hidden".clone() }
+    } else if code == "TogglePreviewPane" {
+        app.preview_open = !app.preview_open
+        if app.preview_open { state_update_preview(mut app, settings) }
+        mut_msg = if app.preview_open { "Preview pane shown".clone() } else { "Preview pane hidden".clone() }
+    } else if code == "ToggleDetailsPane" {
+        app.info_pane_open = !app.info_pane_open
+        mut_msg = if app.info_pane_open { "Details pane shown".clone() } else { "Details pane hidden".clone() }
+    } else if code == "ToggleShelfPane" {
+        app.shelf_open = !app.shelf_open
+        settings.show_shelf_pane = app.shelf_open
+        mut_msg = if app.shelf_open { "Shelf shown".clone() } else { "Shelf hidden".clone() }
+    } else if code == "ToggleToolbar" {
+        settings.show_toolbar = !settings.show_toolbar
+        mut_msg = "Toolbar toggled".clone()
+    } else if code == "ToggleFilterHeader" {
+        settings.show_filter_header = !settings.show_filter_header
+        mut_msg = "Filter header toggled".clone()
+    } else if code == "ToggleShowHiddenItems" {
+        settings.show_hidden_items = !settings.show_hidden_items
+        mut_msg = if settings.show_hidden_items { "Hidden items shown".clone() } else { "Hidden items hidden".clone() }
+        refresh_after(mut app, settings, tags.clone())
+    } else if code == "ToggleShowFileExtensions" {
+        settings.show_file_extensions = !settings.show_file_extensions
+        mut_msg = "File extensions toggled".clone()
+    } else if code == "ToggleDotFilesSetting" {
+        settings.show_dot_files = !settings.show_dot_files
+        mut_msg = "Dot files toggled".clone()
+        refresh_after(mut app, settings, tags.clone())
+    } else if code == "ToggleAppTheme" {
+        settings.toggle_theme()
+        mut_msg = "Theme: ${settings.app_theme_mode}"
+    } else if code == "SetDarkTheme" {
+        settings.app_theme_mode = .Dark
+        mut_msg = "Dark theme".clone()
+    } else if code == "SetLightTheme" {
+        settings.app_theme_mode = .Light
+        mut_msg = "Light theme".clone()
+    } else if code == "SetDefaultTheme" {
+        settings.app_theme_mode = .Default
+        mut_msg = "System theme".clone()
+    } else if code == "Layout" {
+        let next: LayoutMode = match tab.layout {
+            .Details => .List,
+            .List => .Cards,
+            .Cards => .Columns,
+            .Columns => .Grid,
+            .Grid => .Adaptive,
+            .Adaptive => .Details,
+        }
+        let idx = state_active_index(app.clone())
+        if idx < app.tabs.len() { app.tabs[idx].layout = next }
+        settings.default_layout_mode = next
+        mut_msg = "Layout: ${next}"
+    } else if code == "Sort" {
+        let next: SortOption = match tab.sort.option {
+            .Name => .DateModified,
+            .DateModified => .DateCreated,
+            .DateCreated => .Size,
+            .Size => .FileType,
+            .FileType => .Name,
+            _ => .Name,
+        }
+        let idx = state_active_index(app.clone())
+        if idx < app.tabs.len() {
+            let spec = app.tabs[idx].sort
+            spec.option = next
+            app.tabs[idx].sort = spec
+        }
+        settings.default_sort_option = next
+        refresh_after(mut app, settings, tags.clone())
+        mut_msg = "Sorted by ${next}"
+    } else if code == "Group" {
+        let next: GroupOption = match tab.sort.group {
+            .None => .Name,
+            .Name => .DateModified,
+            .DateModified => .Size,
+            .Size => .FileType,
+            .FileType => .None,
+            _ => .None,
+        }
+        let idx = state_active_index(app.clone())
+        if idx < app.tabs.len() {
+            let spec = app.tabs[idx].sort
+            spec.group = next
+            app.tabs[idx].sort = spec
+        }
+        settings.default_group_option = next
+        refresh_after(mut app, settings, tags.clone())
+        mut_msg = "Grouped by ${next}"
+    } else if code == "SortFoldersFirst" || code == "SortFilesFirst" || code == "SortFilesAndFoldersTogether" {
+        let idx = state_active_index(app.clone())
+        if idx < app.tabs.len() {
+            let spec = app.tabs[idx].sort
+            spec.folders_first = code == "SortFoldersFirst"
+            spec.files_first = code == "SortFilesFirst"
+            app.tabs[idx].sort = spec
+        }
+        refresh_after(mut app, settings, tags.clone())
+        mut_msg = action_label(code.clone())
+    } else if code == "SelectAll" {
+        let mut_sel = tab.selection.clone()
+        selection_select_all(mut mut_sel, tab.visible.len())
+        set_active_selection(mut app, mut_sel)
+        mut_msg = "Selected all".clone()
+    } else if code == "InvertSelection" {
+        let mut_sel = tab.selection.clone()
+        selection_invert(mut mut_sel, tab.visible.len())
+        set_active_selection(mut app, mut_sel)
+        mut_msg = "Inverted selection".clone()
+    } else if code == "ClearSelection" {
+        set_active_selection(mut app, selection_new())
+        mut_msg = "Cleared selection".clone()
+    } else if code == "ToggleSelect" {
+        let mut_sel = tab.selection.clone()
+        if tab.selection.focused >= 0 {
+            selection_toggle(mut mut_sel, tab.selection.focused.to_u64())
+        }
+        set_active_selection(mut app, mut_sel)
+    } else if code == "NavigateBack" {
+        state_go_back(mut app, settings, tags.clone())
+        refresh_after(mut app, settings, tags.clone())
+        mut_msg = navigation_title(state_active_tab(app.clone()).path)
+    } else if code == "NavigateForward" {
+        state_go_forward(mut app, settings, tags.clone())
+        refresh_after(mut app, settings, tags.clone())
+        mut_msg = navigation_title(state_active_tab(app.clone()).path)
+    } else if code == "NavigateUp" {
+        state_go_up(mut app, settings, tags.clone())
+        refresh_after(mut app, settings, tags.clone())
+        mut_msg = navigation_title(state_active_tab(app.clone()).path)
+    } else if code == "NavigateHome" {
+        state_go_home(mut app, settings, tags.clone())
+        refresh_after(mut app, settings, tags.clone())
+        mut_msg = "Home".clone()
+    } else if code == "NewTab" {
+        let _ = state_open_tab(mut app, PATH_HOME.clone())
+        state_refresh(mut app, settings, tags.clone())
+        mut_msg = "New tab".clone()
+    } else if code == "CloseSelectedTab" {
+        let _ = state_close_active_tab(mut app)
+        state_refresh(mut app, settings, tags.clone())
+        mut_msg = "Closed tab".clone()
+    } else if code == "CloseAllTabs" {
+        state_close_all_tabs(mut app)
+        state_refresh(mut app, settings, tags.clone())
+        mut_msg = "Closed all tabs".clone()
+    } else if code == "CloseOtherTabsSelected" {
+        state_close_other_tabs(mut app)
+        mut_msg = "Closed other tabs".clone()
+    } else if code == "CloseTabsToTheLeftSelected" || code == "CloseTabsToTheRightSelected" {
+        let idx = state_active_index(app.clone())
+        if idx < app.tabs.len() {
+            let ids: Vec<u64> = []
+            if code == "CloseTabsToTheLeftSelected" {
+                for i in 0..idx { ids.push(app.tabs[i].id) }
+            } else {
+                for i in (idx + 1)..app.tabs.len() { ids.push(app.tabs[i].id) }
+            }
+            for id in ids { let _ = state_close_tab(mut app, id) }
+            state_refresh(mut app, settings, tags.clone())
+            mut_msg = if code == "CloseTabsToTheLeftSelected" { "Closed tabs to the left".clone() } else { "Closed tabs to the right".clone() }
+        }
+    } else if code == "DuplicateSelectedTab" {
+        let _ = state_duplicate_tab(mut app)
+        state_refresh(mut app, settings, tags.clone())
+        mut_msg = "Duplicated tab".clone()
+    } else if code == "ReopenClosedTab" {
+        if state_reopen_closed_tab(mut app) {
+            state_refresh(mut app, settings, tags.clone())
+            mut_msg = "Reopened tab".clone()
+        } else { mut_msg = "No closed tabs".clone() }
+    } else if code == "NextTab" {
+        state_next_tab(mut app)
+        state_refresh(mut app, settings, tags.clone())
+    } else if code == "PreviousTab" {
+        state_prev_tab(mut app)
+        state_refresh(mut app, settings, tags.clone())
+    } else if code == "Search" {
+        let idx = state_active_index(app.clone())
+        if idx < app.tabs.len() {
+            let tab_mut = app.tabs[idx].clone()
+            tab_mut.search_active = !tab_mut.search_active
+            if !tab_mut.search_active { tab_mut.filter.query = "".clone() }
+            app.tabs[idx] = tab_mut
+        }
+        refresh_after(mut app, settings, tags.clone())
+        mut_msg = "Search".clone()
+    } else if code == "RefreshItems" {
+        refresh_after(mut app, settings, tags.clone())
+        mut_msg = "Refreshed".clone()
+    } else if code == "Undo" {
+        if state_undo(mut app) {
+            refresh_after(mut app, settings, tags.clone())
+            mut_msg = "Undone".clone()
+        } else { mut_msg = "Nothing to undo".clone() }
+    } else if code == "Redo" {
+        if state_redo(mut app) {
+            refresh_after(mut app, settings, tags.clone())
+            mut_msg = "Redone".clone()
+        } else { mut_msg = "Nothing to redo".clone() }
+    } else if code == "OpenCommandPalette" {
+        app.palette_open = !app.palette_open
+        app.palette_query = "".clone()
+        mut_msg = "Command palette".clone()
+    } else if code == "OpenSettings" {
+        app.dialog = settings_dialog(settings_page_from_name(settings_page_label(app.settings_page)))
+        mut_msg = "Settings".clone()
+    } else if code == "OpenSettingsFile" {
+        let path = settings_path()
+        if !exists_safe(path.clone()) {
+            let _ = Settings.save(settings, path.clone()) catch { std.sys.IoError { .. } => {} }
+        }
+        let rc = open_item(path.clone())
+        mut_msg = if rc == FS_STATUS_SUCCESS { "Opened settings file".clone() } else { "Could not open settings file".clone() }
+    } else if code == "OpenHelp" || code == "OpenReleaseNotes" || code == "OpenLogFile" || code == "OpenLogFileLocation" {
+        app.dialog = error_dialog(action_label(code.clone()), "BloodFiles ${APP_VERSION} - a Blood port of files-community/Files. See README.md for the feature matrix.".clone())
+        mut_msg = action_label(code.clone())
+    } else if code == "GitFetch" || code == "GitPull" || code == "GitPush" || code == "GitSync" {
+        let root = if tab.git_root.len() > 0 { tab.git_root.clone() } else { find_repo_root(dir.clone()) }
+        if root.len() == 0 { mut_msg = "Not a git repository".clone() }
+        else {
+            let rc = if code == "GitFetch" { git_fetch(root.clone()) }
+                else if code == "GitPull" { git_pull(root.clone()) }
+                else if code == "GitPush" { git_push(root.clone()) }
+                else { git_fetch(root.clone()) }
+            mut_msg = if rc == 0 { "${code}: done" } else { "${code}: failed" }
+            refresh_after(mut app, settings, tags.clone())
+        }
+    } else if code == "GitInit" {
+        let rc = git_init(dir.clone())
+        mut_msg = if rc == 0 { "Initialized repository".clone() } else { "Could not initialize repository".clone() }
+        refresh_after(mut app, settings, tags.clone())
+    } else if code == "GitClone" {
+        app.dialog = git_clone_dialog(dir.clone())
+        mut_msg = "Clone repository".clone()
+    } else if code == "GoToFolderAlias" {
+        if settings.folder_aliases.len() > 0 {
+            let alias = settings.folder_aliases[0].clone()
+            let target = resolve_navigation_path(alias.name.clone(), dir.clone(), settings.folder_aliases.clone(), home_dir())
+            state_navigate(mut app, target, true, settings, tags.clone())
+            refresh_after(mut app, settings, tags.clone())
+            mut_msg = "Opened ${alias.name}"
+        }
+    } else if code == "AutoFitColumns" || code == "CustomizeColumns" || code == "CustomizeToolbar"
+        || code == "ToggleFullScreen" || code == "ToggleCompactOverlay" || code == "EnterCompactOverlay"
+        || code == "ExitCompactOverlay" || code == "OpenStorageSense" || code == "OpenStorageSenseFromHome"
+        || code == "OpenStorageSenseFromSidebar" || code == "SplitPaneHorizontally" || code == "SplitPaneVertically"
+        || code == "ArrangePanesHorizontally" || code == "ArrangePanesVertically" {
+        if code == "SplitPaneHorizontally" || code == "SplitPaneVertically" || code == "ArrangePanesHorizontally" || code == "ArrangePanesVertically" {
+            app.dual_pane = true
+            app.pane_arrangement = if code == "SplitPaneVertically" || code == "ArrangePanesVertically" { .Vertical } else { .Horizontal }
+        }
+        mut_msg = action_label(code.clone())
+    } else if code == "NewWindow" {
+        mut_msg = "Use New tab in this single-window build".clone()
+    } else if code == "EditPath" {
+        mut_msg = "Edit path".clone()
+    } else {
+        mut_msg = action_label(code.clone())
+    }
+    if mut_msg.len() > 0 { app.toast = mut_msg.clone() }
+    mut_msg
+}
+
+pub fn settings_page_from_name(name: str) -> SettingsPage {
+    let q = ascii_lower(name)
+    if q == "appearance" { return .Appearance }
+    if q == "layout" { return .Layout }
+    if q == "folders" { return .Folders }
+    if q == "actions" { return .Actions }
+    if q == "tags" { return .Tags }
+    if q == "devtools" { return .DevTools }
+    if q == "advanced" { return .Advanced }
+    if q == "about" { return .About }
+    .General
+}
+
+/// Commit the currently open dialog. Returns a status message.
+pub fn confirm_dialog(mut app: AppState, mut settings: Settings, mut tags: TagStore) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, WinFs, WinShell } {
+    let model = app.dialog.clone()
+    if model.kind == .None { return "".clone() }
+    if validate_dialog(model.clone()) is .Some(err) {
+        app.dialog.error = err.clone()
+        return err
+    }
+    let mut_msg = "".clone()
+    match model.kind {
+        .Rename => {
+            if model.paths.len() > 0 {
+                let r = state_rename(mut app, model.paths[0].clone(), model.input.clone())
+                if r.status != FS_STATUS_SUCCESS {
+                    app.dialog.error = if r.error.len() > 0 { r.error.clone() } else { "Rename failed".clone() }
+                    return app.dialog.error.clone()
+                }
+                mut_msg = "Renamed to ${file_name(r.path.clone())}"
+            }
+        },
+        .AddItem => {
+            if model.paths.len() > 0 {
+                let parent = model.paths[0].clone()
+                let is_file = std.text.contains(ascii_lower(model.title.clone()), "file")
+                let r = if is_file { state_create_file(mut app, parent, model.input.clone()) } else { state_create_folder(mut app, parent, model.input.clone()) }
+                if r.status != FS_STATUS_SUCCESS {
+                    app.dialog.error = if r.error.len() > 0 { r.error.clone() } else { "Could not create item".clone() }
+                    return app.dialog.error.clone()
+                }
+                mut_msg = "Created ${file_name(r.path.clone())}"
+            }
+        },
+        .DeleteConfirm => {
+            let permanent = ascii_lower(model.title.clone()).contains("permanently")
+            let summary = delete_paths(model.paths.clone(), permanent, .Never, true)
+            if summary.errors.len() > 0 {
+                app.dialog.error = summary.errors[0].clone()
+                return app.dialog.error.clone()
+            }
+            if !permanent {
+                app.undo_stack.push(UndoEntry { kind: "delete".clone(), paths: model.paths.clone(), permanent: false })
+            }
+            mut_msg = format_operation_summary(summary.clone())
+        },
+        .Compress => {
+            if model.paths.len() > 0 {
+                let parent = parent_path(model.paths[0].clone()) ?? active_directory(app.clone())
+                let name = compress_dialog_name(model.clone())
+                let archive_path = join_path(parent, name.clone())
+                let format = compress_dialog_format(model.clone())
+                let level = compression_level_from_name(model.input2.clone())
+                let summary = state_compress(mut app, model.paths.clone(), archive_path.clone(), format, level)
+                if summary.status != FS_STATUS_SUCCESS {
+                    app.dialog.error = if summary.errors.len() > 0 { summary.errors[0].clone() } else { "Compress failed".clone() }
+                    return app.dialog.error.clone()
+                }
+                mut_msg = "Created ${name}"
+            }
+        },
+        .Decompress => {
+            if model.paths.len() > 0 {
+                let summary = state_extract(mut app, model.paths.clone(), model.input.clone(), settings.conflicts_resolve_option)
+                if summary.status != FS_STATUS_SUCCESS {
+                    app.dialog.error = if summary.errors.len() > 0 { summary.errors[0].clone() } else { "Extract failed".clone() }
+                    return app.dialog.error.clone()
+                }
+                mut_msg = format_operation_summary(summary.clone())
+            }
+        },
+        .BulkRename => {
+            let start = std.text.parse_u64(model.input2.clone()) catch { _ => 1 }
+            let digits = std.text.parse_u64(model.input3.clone()) catch { _ => 1 }
+            let summary = bulk_rename_apply(model.paths.clone(), model.input.clone(), start, digits)
+            if summary.errors.len() > 0 {
+                app.dialog.error = summary.errors[0].clone()
+                return app.dialog.error.clone()
+            }
+            mut_msg = "Renamed ${format_count(summary.files)} items"
+        },
+        .CreateShortcut => {
+            let dest_dir = if model.input3.len() > 0 { model.input3.clone() } else { active_directory(app.clone()) }
+            let lnk = join_path(dest_dir, model.input.clone())
+            let rc = create_shortcut(lnk.clone(), model.input2.clone(), "".clone(), "".clone(), parent_path(model.input2.clone()) ?? "".clone())
+            if rc != FS_STATUS_SUCCESS {
+                app.dialog.error = "Could not create shortcut".clone()
+                return app.dialog.error.clone()
+            }
+            mut_msg = "Created ${file_name(lnk.clone())}"
+        },
+        .CreateAlternateDataStream => {
+            if model.paths.len() > 0 {
+                let stream_path = "${model.paths[0]}:${model.input}"
+                let rc = ads_write(stream_path.clone(), std.bytes.of_str(model.input2.clone()).view_of())
+                if rc != FS_STATUS_SUCCESS {
+                    app.dialog.error = "Could not write alternate data stream".clone()
+                    return app.dialog.error.clone()
+                }
+                mut_msg = "Saved stream ${model.input}".clone()
+            }
+        },
+        .FolderAlias => {
+            let keep: Vec<FolderAlias> = []
+            let mut_replaced = false
+            for al in settings.folder_aliases.clone() {
+                if eq_ignore_case(al.name.clone(), model.input.clone()) {
+                    keep.push(FolderAlias { name: model.input.clone(), path: model.input2.clone() })
+                    mut_replaced = true
+                } else { keep.push(al.clone()) }
+            }
+            if !mut_replaced { keep.push(FolderAlias { name: model.input.clone(), path: model.input2.clone() }) }
+            settings.folder_aliases = keep
+            mut_msg = "Saved alias".clone()
+        },
+        .KeyBinding => {
+            let keep: Vec<KeyBinding> = []
+            for b in settings.key_bindings.clone() {
+                if b.command_code == model.input2 && b.command_parameter.len() == 0 {
+                    keep.push(KeyBinding { command_code: model.input2.clone(), command_parameter: "".clone(), key_binding: normalize_keybinding(model.input.clone()) })
+                } else { keep.push(b.clone()) }
+            }
+            settings.key_bindings = keep
+            mut_msg = "Saved key binding".clone()
+        },
+        .GitClone => {
+            let url = std.text.trim(model.input.clone())
+            let repo_name = file_stem(file_name(url.clone()))
+            let dest = join_path(model.input2.clone(), repo_name.clone())
+            let rc = git_clone(url.clone(), dest.clone())
+            if rc != 0 {
+                app.dialog.error = "Clone failed".clone()
+                return app.dialog.error.clone()
+            }
+            mut_msg = "Cloned into ${dest}"
+        },
+        .GitBranch => {
+            if model.paths.len() > 0 && model.selected < model.options.len() {
+                let branch = model.options[model.selected].clone()
+                let b = std.text.trim_matches(branch.clone(), "* ")
+                let rc = git_checkout(model.paths[0].clone(), b.clone())
+                mut_msg = if rc == 0 { "Checked out ${b}" } else { "Checkout failed".clone() }
+            }
+        },
+        _ => {},
+    }
+    if app.dialog.error.len() == 0 {
+        app.dialog = DialogModel {}
+    }
+    if mut_msg.len() > 0 { app.toast = mut_msg.clone() }
+    refresh_after(mut app, settings, tags.clone())
+    mut_msg
+}
+
+pub fn cancel_dialog(mut app: AppState) -> () {
+    app.dialog = DialogModel {}
+}

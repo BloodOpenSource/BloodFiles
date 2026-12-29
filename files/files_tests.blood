@@ -1,0 +1,437 @@
+/// Tests for the Files domain model, path, size, date, sorting, search, tags,
+/// hash and settings modules.
+namespace files
+
+test "path normalization and roots" {
+    assert normalize_path("C:/Users/./Broduer/../Broduer/Docs/") == "C:\\Users\\Broduer\\Docs"
+    assert normalize_path("c:\\temp\\a\\..\\b") == "C:\\temp\\b"
+    assert path_root("C:\\Users\\Broduer") == "C:\\"
+    assert path_root("\\\\server\\share\\dir") == "\\\\server\\share\\"
+    assert is_root("C:\\")
+    assert is_root("\\\\server\\share\\")
+    assert !is_root("C:\\Users")
+    assert is_unc("\\\\server\\share")
+    assert !is_unc("C:\\Users")
+    assert is_wsl_path("\\\\wsl$\\Ubuntu\\home")
+    assert is_recycle_bin_path("C:\\$$Recycle.Bin\\S-1-5-21")
+    assert is_drive_root("D:\\")
+    assert is_absolute("C:\\Windows")
+    assert !is_absolute("Windows\\System32")
+}
+
+test "path parents and names" {
+    assert parent_path("C:\\Users\\Broduer\\Docs") == .Some("C:\\Users\\Broduer".clone())
+    assert parent_path("C:\\") == .None
+    assert parent_path("\\\\server\\share\\dir") == .Some("\\\\server\\share\\".clone())
+    assert file_name("C:\\Users\\Broduer\\notes.txt") == "notes.txt"
+    assert file_name("C:\\") == ""
+    assert file_stem("archive.tar.gz") == "archive.tar"
+    assert without_extension("archive.tar.gz") == "archive.tar"
+    assert path_extension("archive.tar.gz") == ".gz"
+    assert path_extension(".gitignore") == ""
+    assert file_stem(".gitignore") == ".gitignore"
+    assert with_extension("photo.jpeg", ".png") == "photo.png"
+    assert with_extension("photo", "png") == "photo.png"
+    assert join_path("C:\\Users", "Broduer") == "C:\\Users\\Broduer"
+    assert join_path("C:\\", "Windows") == "C:\\Windows"
+    assert combine_path("C:\\Users", "D:\\Data") == "D:\\Data"
+    assert relative_path("C:\\Users\\Broduer", "C:\\Users\\Broduer\\Docs\\a.txt") == "Docs\\a.txt"
+    assert path_equals("c:\\users\\Broduer\\", "C:\\Users\\Broduer")
+    assert is_under("C:\\Users\\Broduer\\Docs\\a.txt", "C:\\Users\\Broduer")
+}
+
+test "path breadcrumbs" {
+    let c = breadcrumbs("C:\\Users\\Broduer\\Docs")
+    assert c.len() == 4
+    assert c[0].is_root && c[0].name == "C:\\"
+    assert c[1].name == "Users" && c[1].path == "C:\\Users"
+    assert c[3].name == "Docs" && c[3].path == "C:\\Users\\Broduer\\Docs"
+    let u = breadcrumbs("\\\\server\\share\\team\\docs")
+    assert u.len() == 3
+    assert u[0].is_root
+    assert u[2].name == "docs"
+}
+
+test "file name validation" {
+    assert validate_name("") is .Some(_)
+    assert validate_name("bad:name.txt") is .Some(_)
+    assert validate_name("what?.txt") is .Some(_)
+    assert validate_name("CON") is .Some(_)
+    assert validate_name("com1.log") is .Some(_)
+    assert validate_name("trailing.") is .Some(_)
+    assert validate_name("trailing ") is .Some(_)
+    assert validate_name("good file (2).txt") is .None
+    assert validate_name(".gitignore") is .None
+    assert validate_name(".") is .Some(_)
+}
+
+test "conflict name generation" {
+    assert numbered_name("photo.png", false, 2) == "photo (2).png"
+    assert numbered_name("Docs", true, 3) == "Docs (3)"
+    assert numbered_name("a.txt", false, 1) == "a.txt"
+    let taken: Vec<str> = ["a.txt".clone(), "a (2).txt".clone()]
+    assert unique_name("a.txt", false, taken) == "a (3).txt"
+    let taken2: Vec<str> = ["Notes".clone()]
+    assert unique_name("notes", true, taken2) == "notes (2)"
+}
+
+test "extension and mime helpers" {
+    assert is_archive_name("backup.zip") && is_archive_name("data.tar.gz")
+    assert is_image_name("photo.PNG")
+    assert is_video_name("clip.mp4")
+    assert is_audio_name("song.flac")
+    assert is_code_name("main.blood")
+    assert is_shortcut_name("app.lnk")
+    assert mime_for_name("index.html") == "text/html"
+    assert mime_for_name("unknown.xyz") == "application/octet-stream"
+}
+
+test "size formatting" {
+    assert format_size(0, .Binary, 2) == "0 B"
+    assert short_size(1536, .Binary) == "1.5 KB"
+    assert short_size(1500, .Decimal) == "1.5 KB"
+    assert short_size(1048576, .Binary) == "1 MB"
+    assert long_size(1024, .Binary) == "1 KB (1,024 bytes)"
+    assert format_count(1234567) == "1,234,567"
+    assert format_count(999) == "999"
+    assert format_size(1024 * 1024 * 1024, .Binary, 2) == "1 GB"
+    assert short_size(1024 * 1024 * 1024 * 1024 * 1024 * 1024, .Binary) == "1024 PB"
+}
+
+test "size parsing and speeds" {
+    assert parse_size("1.5 MB") == .Some(1572864u64)
+    assert parse_size("2 GiB") == .Some(2147483648u64)
+    assert parse_size("1024") == .Some(1024u64)
+    assert parse_size("10k") == .Some(10240u64)
+    assert parse_size("nonsense") is .None
+    assert parse_size("") is .None
+    assert format_speed(1048576, .Binary) == "1 MB/s"
+    assert format_eta(90000) == "1m 30s"
+    assert format_eta(0) == ""
+    assert format_percent(0.426) == "43%"
+    assert format_percent(2.0) == "100%"
+    assert format_duration(3725000) == "1h 2m"
+}
+
+test "civil date conversion" {
+    let epoch = civil_from_ms(0, 0)
+    assert epoch.year == 1970 && epoch.month == 1 && epoch.day == 1
+    assert epoch.weekday == 4
+    assert days_from_civil(1970, 1, 1) == 0
+    assert days_from_civil(2026, 12, 29) == 20816
+    let d = civil_from_ms(1704164645000, 0)
+    assert d.year == 2024 && d.month == 1 && d.day == 2
+    assert d.hour == 3 && d.minute == 4 && d.second == 5
+    let rt = days_from_civil(d.year, d.month, d.day)
+    assert rt == 19724
+    assert civil_from_days(rt).year == 2024
+}
+
+test "date formatting" {
+    let ms: i64 = 1704164645000
+    assert format_datetime_offset(ms, .Application, 0) == "1/2/2024 3:04 AM"
+    assert format_datetime_offset(ms, .System, 0) == "2024-01-02 03:04"
+    assert format_datetime_offset(ms, .Universal, 0) == "2024-01-02 03:04:05 UTC"
+    assert format_datetime_offset(ms, .Application, 3600) == "1/2/2024 4:04 AM"
+    assert format_datetime_offset(0, .Application, 0) == ""
+    let dt = civil_from_ms(ms, 0)
+    assert format_date_short(dt) == "1/2/2024"
+    assert format_date_iso(dt) == "2024-01-02"
+    assert format_time_ampm(dt) == "3:04 AM"
+    assert format_time_24(dt) == "03:04"
+    assert month_name(12) == "December"
+    assert weekday_name(4) == "Thursday"
+}
+
+test "relative dates and grouping" {
+    let now: i64 = days_from_civil(2026, 12, 29) * MS_PER_DAY + 12 * MS_PER_HOUR
+    assert format_relative(now - 20_000, now) == "just now"
+    assert format_relative(now - 5 * MS_PER_MINUTE, now) == "5 minutes ago"
+    assert format_relative(now - 3 * MS_PER_HOUR, now) == "3 hours ago"
+    assert format_relative(now - MS_PER_DAY - 1000, now) == "yesterday"
+    assert format_relative(now - 4 * MS_PER_DAY, now) == "4 days ago"
+    assert group_date_label(now, .Day, now, 0) == "Today"
+    assert group_date_label(now - MS_PER_DAY, .Day, now, 0) == "Yesterday"
+    assert group_date_label(now, .Month, now, 0) == "This month"
+    assert group_date_label(now, .Year, now, 0) == "This year"
+    assert group_date_label(now - 400 * MS_PER_DAY, .Year, now, 0) == "Last year"
+}
+
+fn sample_item(name: str, folder: bool, size: u64, modified: i64) -> FileItem {
+    FileItem {
+        name: name.clone(),
+        path: "C:\\Data\\${name}",
+        kind: if folder { .Folder } else { .File },
+        size,
+        modified_ms: modified,
+        created_ms: modified,
+        extension: path_extension(name),
+    }
+}
+
+test "natural comparison" {
+    assert natural_compare("file2", "file10") == .Less
+    assert natural_compare("file10", "file2") == .Greater
+    assert natural_compare("Apple", "banana") == .Less
+    assert natural_compare("item001", "item1") == .Greater
+    assert natural_compare("same", "same") == .Equal
+    assert natural_cmp("a2", "a3") == -1
+}
+
+test "sorting items by name, size, date and folders first" {
+    let items: Vec<FileItem> = [
+        sample_item("file10.txt", false, 10, 300),
+        sample_item("file2.txt", false, 200, 100),
+        sample_item("Folder", true, 0, 200),
+        sample_item("alpha.txt", false, 50, 200),
+    ]
+    let spec = SortSpec { option: .Name, folders_first: true }
+    let sorted = sort_items(items.clone(), spec)
+    assert sorted[0].name == "Folder"
+    assert sorted[1].name == "alpha.txt"
+    assert sorted[2].name == "file2.txt"
+    assert sorted[3].name == "file10.txt"
+    let by_size = sort_items(items.clone(), SortSpec { option: .Size, direction: .Descending, folders_first: false })
+    assert by_size[0].name == "file2.txt"
+    assert by_size[1].name == "alpha.txt"
+    let by_date = sort_items(items.clone(), SortSpec { option: .DateModified, folders_first: false })
+    assert by_date[0].name == "file2.txt"
+    assert by_date[3].name == "file10.txt"
+    let files_first = sort_items(items.clone(), SortSpec { option: .Name, files_first: true })
+    assert files_first[files_first.len() - 1].name == "Folder"
+}
+
+test "grouping items by letter, type and size" {
+    let now: i64 = 1_800_000_000_000
+    let items: Vec<FileItem> = [
+        sample_item("alpha.txt", false, 100, now),
+        sample_item("Beta.md", false, 2000, now - MS_PER_DAY),
+        sample_item("Archive", true, 0, now),
+        sample_item("another.txt", false, 300, now),
+    ]
+    let spec = SortSpec { option: .Name, group: .Name }
+    let groups = group_items(items.clone(), spec, now, 0, Vec.new())
+    assert groups.len() == 2
+    assert groups[0].label == "A" && groups[0].items.len() == 3
+    assert groups[1].label == "B" && groups[1].items.len() == 1
+    let by_type = group_items(items.clone(), SortSpec { option: .Name, group: .FileType }, now, 0, Vec.new())
+    assert by_type.len() >= 3
+    let by_day = group_items(items.clone(), SortSpec { option: .DateModified, group: .DateModified, group_by_date: .Day }, now, 0, Vec.new())
+    assert by_day.len() == 2
+    assert by_day[0].label == "Today"
+    let none = group_items(items.clone(), SortSpec { option: .Name, group: .None }, now, 0, Vec.new())
+    assert none.len() == 1 && none[0].items.len() == 4
+}
+
+test "search query parsing" {
+    let now: i64 = 1_800_000_000_000
+    let q = parse_search("report ext:pdf,txt size:>1mb modified:<7d tag:Work -draft", now, 0)
+    assert q.terms.len() == 1 && q.terms[0] == "report"
+    assert q.exclude.len() == 1 && q.exclude[0] == "draft"
+    assert q.extensions.len() == 2 && q.extensions[0] == "pdf" && q.extensions[1] == "txt"
+    assert q.min_size == 1048577u64
+    assert q.modified_before_ms == now - 7 * MS_PER_DAY
+    assert q.tag == "Work"
+    let natural = parse_search("images large modified:thisyear", now, 0)
+    assert natural.kinds.len() == 1 && natural.kinds[0] == "image"
+    assert natural.min_size == 100 * 1024 * 1024
+    assert natural.modified_after_ms > 0
+    let glob = parse_search("*.log kind:file", now, 0)
+    assert glob.glob == "*.log"
+    assert glob.kinds.len() == 1 && glob.kinds[0] == "file"
+    let quoted = parse_search("\"my report\" name:final", now, 0)
+    assert quoted.name_only
+    assert quoted.terms.len() == 2
+}
+
+test "glob matching" {
+    assert glob_match("*.txt", "notes.txt")
+    assert !glob_match("*.txt", "notes.md")
+    assert glob_match("file?.md", "file1.md")
+    assert !glob_match("file?.md", "file10.md")
+    assert glob_match("*report*", "annual-report-2026.pdf")
+    assert glob_match("a*b*c", "axxxbyyyc")
+    assert !glob_match("a*b*c", "axxxbyyy")
+}
+
+test "search and filter matching" {
+    let now: i64 = 1_800_000_000_000
+    let tags = new_tag_store().tags.clone()
+    let pdf = FileItem { name: "Annual Report.pdf".clone(), path: "C:\\Docs\\Annual Report.pdf".clone(), size: 2_000_000, modified_ms: now - 2 * MS_PER_DAY, extension: ".pdf".clone(), tags: ["tag-2".clone()] }
+    let hidden = FileItem { name: ".secret".clone(), path: "C:\\Docs\\.secret".clone(), hidden: true, size: 10, extension: "".clone() }
+    let folder = FileItem { name: "Sub".clone(), path: "C:\\Docs\\Sub".clone(), kind: .Folder }
+    let q = parse_search("ext:pdf size:>1mb", now, 0)
+    assert matches_query(pdf.clone(), q, tags.clone())
+    let q2 = parse_search("tag:Work report", now, 0)
+    assert matches_query(pdf.clone(), q2, tags.clone())
+    let q3 = parse_search("images", now, 0)
+    assert !matches_query(pdf.clone(), q3, tags.clone())
+    assert !matches_filter(hidden.clone(), FilterSpec {}, tags.clone(), now, 0)
+    assert matches_filter(hidden.clone(), FilterSpec { show_hidden: true }, tags.clone(), now, 0)
+    let filtered = filter_items([pdf.clone(), hidden.clone(), folder.clone()], FilterSpec { folders_only: true }, tags.clone(), now, 0)
+    assert filtered.len() == 1 && filtered[0].name == "Sub"
+    let ext_filtered = filter_items([pdf.clone(), hidden.clone(), folder.clone()], FilterSpec { extension_filter: "pdf".clone() }, tags.clone(), now, 0)
+    assert ext_filtered.len() == 1 && ext_filtered[0].name == "Annual Report.pdf"
+    let q4 = parse_search("annual -monthly", now, 0)
+    assert matches_query(pdf.clone(), q4, tags)
+}
+
+test "tag store crud and assignments" {
+    let store = new_tag_store()
+    assert store.tags.len() == 5
+    let tag = create_tag(mut store, "Urgent", "#ff0000")
+    assert tag.uid == "tag-6" && tag.name == "Urgent" && tag.color == "#FF0000"
+    let dup = create_tag(mut store, "urgent", "bad-color")
+    assert dup.name == "urgent (2)" && dup.color == "#0078D4"
+    assert edit_tag(mut store, tag.uid.clone(), "Critical", "#00FF00")
+    match find_tag(store.clone(), tag.uid.clone()) {
+        .Some(t) => assert t.name == "Critical" && t.color == "#00FF00",
+        .None => assert false,
+    }
+    assert add_tag_to_path(mut store, "C:\\Docs\\a.txt", tag.uid.clone())
+    assert tag_uids_for_path(store.clone(), "c:\\docs\\a.txt").len() == 1
+    let resolved = tags_for_path(store.clone(), "C:\\Docs\\a.txt")
+    assert resolved.len() == 1 && resolved[0].name == "Critical"
+    assert toggle_tag_on_path(mut store, "C:\\Docs\\a.txt", tag.uid.clone()) == false
+    assert tag_uids_for_path(store.clone(), "C:\\Docs\\a.txt").len() == 0
+    assert toggle_tag_on_path(mut store, "C:\\Docs\\a.txt", tag.uid.clone()) == true
+    assert paths_for_tag(store.clone(), tag.uid.clone()).len() == 1
+    assert delete_tag(mut store, tag.uid.clone())
+    assert find_tag(store.clone(), tag.uid.clone()) is .None
+    assert paths_for_tag(store.clone(), tag.uid).len() == 0
+    assert color_to_rgb("#FF8000") == 0xFF8000u32
+    assert color_to_rgb("bad") == 0x0078D4u32
+}
+
+test "tag store json round trip" {
+    let store = new_tag_store()
+    let tag = create_tag(mut store, "Projects", "#123456")
+    assert add_tag_to_path(mut store, "C:\\Work\\plan.md", tag.uid.clone())
+    let json = export_store_json(store.clone())
+    let back = import_store_json(json)
+    assert back.tags.len() == 6
+    assert back.assignments.len() == 1
+    assert tag_uids_for_path(back.clone(), "C:\\Work\\plan.md").len() == 1
+    let broken = import_store_json("{not json")
+    assert broken.tags.len() == 5
+}
+
+test "hash standard vectors" {
+    let empty: Vec<u8> = Vec.new()
+    let abc = std.bytes.of_str("abc")
+    let quick = std.bytes.of_str("The quick brown fox jumps over the lazy dog")
+    assert crc32_hex(empty.view_of()) == "00000000"
+    assert crc32_hex(abc.view_of()) == "352441C2"
+    assert crc32_hex(std.bytes.of_str("123456789").view_of()) == "CBF43926"
+    assert hex_lower(md5(empty.view_of())) == "d41d8cd98f00b204e9800998ecf8427e"
+    assert hex_lower(md5(abc.view_of())) == "900150983cd24fb0d6963f7d28e17f72"
+    assert hex_lower(sha1(empty.view_of())) == "da39a3ee5e6b4b0d3255bfef95601890afd80709"
+    assert hex_lower(sha1(abc.view_of())) == "a9993e364706816aba3e25717850c26c9cd0d89d"
+    assert hex_lower(sha256(empty.view_of())) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert hex_lower(sha256(abc.view_of())) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert hex_lower(sha384(empty.view_of())) == "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b"
+    assert hex_lower(sha384(abc.view_of())) == "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"
+    assert hex_lower(sha512(empty.view_of())) == "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e"
+    assert hex_lower(sha512(abc.view_of())) == "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+    assert hex_lower(sha256(quick.view_of())) == "d7a8fbb307d7809469ca9abcb0082e4f8d5651e46d3cdb762d02d0bf37c9e592"
+    assert hash_bytes(.Md5, abc.view_of()) == "900150983cd24fb0d6963f7d28e17f72"
+    assert hash_algorithm_name(.Sha256) == "SHA256"
+    assert parse_hash_algorithm("sha-256") == .Some(.Sha256)
+    assert parse_hash_algorithm("nope") == .None
+}
+
+test "checksum for path and hash info" {
+    let p = "C:\\Users\\Broduer\\file.txt"
+    assert checksum_for_path(p).len() == 32
+    assert checksum_for_path(p) == checksum_for_path(p)
+    assert checksum_for_path("C:\\a") != checksum_for_path("C:\\b")
+    let info = HashInfo { algorithm: "SHA256".clone(), value: "abc".clone(), calculated: true }
+    assert info.calculated
+}
+
+test "settings defaults and serialization" {
+    let s = Settings.new()
+    assert s.show_file_extensions
+    assert s.default_layout_mode == .Adaptive
+    assert s.default_sort_option == .Name
+    assert s.show_date_column && !s.show_date_created_column
+    assert s.delete_confirmation_policy == .Always
+    assert s.app_theme_mode == .Default
+    assert s.conflicts_resolve_option == .GenerateNewName
+    assert s.column_order.len() == 15
+    assert s.folder_aliases.len() == 6
+    assert s.custom_toolbar_items.len() >= 10
+    assert s.key_bindings.len() >= 20
+    let json = Settings.to_json(s.clone())
+    let back = Settings.from_json(json)
+    assert back.show_file_extensions
+    assert back.name_column_width == 240.0
+    assert back.column_order.len() == 15
+    let broken = Settings.from_json("not json")
+    assert broken.show_toolbar
+}
+
+test "settings columns and theme helpers" {
+    let s = Settings.new()
+    let cols = s.columns()
+    assert cols[0].id == .Name
+    assert s.visible_columns().len() == 9
+    s.set_column_visible(.Size, false)
+    assert !s.column_visible(.Size)
+    assert s.visible_columns().len() == 8
+    s.set_column_width(.Name, 10.0)
+    assert s.name_column_width == 40.0
+    s.move_column(.Name, 1)
+    assert s.columns()[0].id == .DateModified
+    assert parse_column_id("size") == .Some(.Size)
+    assert column_id_name(.DateModified) == "DateModified"
+    let spec = SortSpec { option: .Size, direction: .Descending, group: .FileType }
+    s.apply_sort_spec(spec)
+    assert s.default_sort_option == .Size
+    assert s.default_directory_sort_direction == .Descending
+    assert s.sort_spec().group == .FileType
+    s.toggle_theme()
+    assert s.app_theme_mode == .Dark
+    assert s.effective_dark(true)
+    s.toggle_theme()
+    assert s.app_theme_mode == .Light
+    assert !s.effective_dark(true)
+    s.set_hash_enabled(.Md5, true)
+    assert s.hash_enabled(.Md5)
+    assert s.selected_hash_algorithms().len() == 2
+}
+
+test "settings and tag file persistence on MemFs" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, WinFs, WinShell } {
+        let s = Settings.new()
+        s.show_hidden_items = true
+        s.app_theme_mode = .Dark
+        let path = "cfg/settings.json"
+        s.save(path)?
+        assert exists_safe(path)
+        let back = Settings.load(path)
+        assert back.show_hidden_items
+        assert back.app_theme_mode == .Dark
+        let missing = Settings.load("cfg/missing.json")
+        assert !missing.show_hidden_items
+        let store = new_tag_store()
+        let tag = create_tag(mut store, "Mem", "#ABCDEF")
+        let _ = add_tag_to_path(mut store, "C:\\x.txt", tag.uid.clone())
+        let tpath = "cfg/tags.json"
+        save_store(tpath, store.clone())?
+        let tback = load_store(tpath)
+        assert tback.tags.len() == 6
+        assert paths_for_tag(tback, tag.uid).len() == 1
+    }
+}
+
+test "hash_file on MemFs" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, WinFs, WinShell } {
+        let rc = write_bytes_file("data/abc.txt", std.bytes.of_str("abc"))
+        assert rc == FS_STATUS_SUCCESS
+        assert hash_file(.Sha256, "data/abc.txt")? == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        let all = hash_file_all("data/abc.txt")?
+        assert all.len() == 6
+        assert all[3].algorithm == "SHA256"
+    }
+}

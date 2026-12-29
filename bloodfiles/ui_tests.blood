@@ -1,0 +1,403 @@
+/// Headless UI tests: draw the desktop shell on OutlineText and drive state
+/// transitions through the real message handlers on MemFs.
+namespace bloodfiles.ui
+
+fn test_state() -> UiState needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, files.WinFs, files.WinShell } {
+    let st = UiState {}
+    st.settings = files.Settings.new()
+    st.tags = files.TagStore {}
+    st.app = files.new_app_state()
+    st.theme_dark = true
+    st.app.sidebar_open = true
+    st.app.tabs[0].sort = st.settings.sort_spec()
+    st.app.tabs[0].layout = st.settings.default_layout_mode
+    files.state_navigate(mut st.app, "work".clone(), true, st.settings.clone(), st.tags.clone())
+    st.watch_path = "work".clone()
+    st
+}
+
+fn item_index(st: UiState, name: str) -> u64 {
+    let tab = files.state_active_tab(st.app.clone())
+    for i in 0u64..tab.visible.len() {
+        if tab.visible[i].name == name { return i }
+    }
+    9999u64
+}
+
+test "ui draws the full shell and layout button cycles through input" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, files.WinFs, files.WinShell } {
+        let _ = std.sys.Fs.make_dir_all("work".clone()) catch { std.sys.IoError { .. } => {} }
+        let _ = files.write_bytes_file("work\\a.txt", std.bytes.of_str("alpha"))
+        let _ = files.write_bytes_file("work\\b.txt", std.bytes.of_str("beta"))
+        let st = test_state()
+        let w = ui.Scene.open<Msg>(64u64, 1280.0, 800.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let text = ui.OutlineText {}
+        let k = w.step_with(st.clone(), mut sh, text, |s, mut v| { draw_ui(s, mut v) })
+        assert k is ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Open }
+        assert w.slab.shown.find(ui.key("root")) is .Some(_)
+        assert w.slab.shown.find(ui.key("root").child("tabs")) is .Some(_)
+        assert w.slab.shown.find(ui.key("root").child("toolbar")) is .Some(_)
+        assert w.slab.shown.find(ui.key("root").child("toolbar").child("layout")) is .Some(_)
+        assert w.slab.shown.find(ui.key("root").child("actions")) is .Some(_)
+        assert w.slab.shown.find(ui.key("root").child("actions").child("newfolder")) is .Some(_)
+        let before = files.state_active_tab(st.app.clone()).layout
+        let row = w.slab.shown.find(ui.key("root").child("toolbar").child("layout")) ?? 0u64
+        let bx = w.slab.shown.presented[row].x + 8.0
+        let by = w.slab.shown.presented[row].y + 8.0
+        w.input_with(mut st, ui.Input.Down { x: bx, y: by },
+            |s, mut v| { draw_ui(s, mut v) },
+            |mut s, move msg, move cmds| { on_ui_core(mut s, move msg, move cmds) })
+        w.input_with(mut st, ui.Input.Up { x: bx, y: by },
+            |s, mut v| { draw_ui(s, mut v) },
+            |mut s, move msg, move cmds| { on_ui_core(mut s, move msg, move cmds) })
+        let after = files.state_active_tab(st.app.clone()).layout
+        assert after != before
+    }
+}
+
+test "ui selection, dialogs, palette and tabs on MemFs" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, files.WinFs, files.WinShell } {
+        let _ = std.sys.Fs.make_dir_all("work".clone()) catch { std.sys.IoError { .. } => {} }
+        let _ = files.write_bytes_file("work\\a.txt", std.bytes.of_str("alpha"))
+        let _ = files.write_bytes_file("work\\b.txt", std.bytes.of_str("beta"))
+        let st = test_state()
+        let idx_a = item_index(st.clone(), "a.txt")
+        assert idx_a < 10u64
+        let cmds = ui.Cmds.new<Msg>()
+        let cmds = on_ui_core(mut st, Msg.ToggleItem(idx_a), move cmds)
+        let tab = files.state_active_tab(st.app.clone())
+        assert files.selection_is_selected(tab.selection.clone(), idx_a)
+
+        // Command palette opens and filters.
+        let cmds = on_ui_core(mut st, Msg.Action("OpenCommandPalette".clone()), move cmds)
+        assert st.app.palette_open
+        let cmds = on_ui_core(mut st, Msg.PaletteQuery("rename".clone()), move cmds)
+        assert st.palette_query == "rename"
+        let ctx = files.ActionContext { selection_count: 1, selected_is_single: true, file_count: 1 }
+        let results = files.palette_search(st.palette_query.clone(), ctx)
+        assert results.len() > 0
+        let cmds = on_ui_core(mut st, Msg.PaletteClose, move cmds)
+        assert !st.app.palette_open
+
+        // Create a folder through the dialog flow.
+        let cmds = on_ui_core(mut st, Msg.Action("CreateFolder".clone()), move cmds)
+        assert st.app.dialog.kind == .AddItem
+        let cmds = on_ui_core(mut st, Msg.DialogInput("newdir".clone()), move cmds)
+        let cmds = on_ui_core(mut st, Msg.DialogConfirm, move cmds)
+        assert st.app.dialog.kind == .None
+        assert files.exists_safe("work\\newdir".clone())
+
+        // Select a.txt again and rename it.
+        let idx_a2 = item_index(st.clone(), "a.txt")
+        assert idx_a2 < 10u64
+        let cmds = on_ui_core(mut st, Msg.SelectItem(idx_a2), move cmds)
+        let cmds = on_ui_core(mut st, Msg.Action("Rename".clone()), move cmds)
+        assert st.app.dialog.kind == .Rename
+        let cmds = on_ui_core(mut st, Msg.DialogInput("renamed.txt".clone()), move cmds)
+        let cmds = on_ui_core(mut st, Msg.DialogConfirm, move cmds)
+        assert st.app.dialog.kind == .None
+        assert files.exists_safe("work\\renamed.txt".clone())
+
+        // Text preview loads through the preview pane path.
+        let idx_r = item_index(st.clone(), "renamed.txt")
+        let cmds = on_ui_core(mut st, Msg.ToggleItem(idx_r), move cmds)
+        let cmds = on_ui_core(mut st, Msg.TogglePreview, move cmds)
+        assert st.app.preview_open
+        assert st.app.preview.kind == .Text
+        assert st.app.preview.lines.len() > 0
+
+        // Right-click context menu opens and Copy closes it.
+        let cmds = on_ui_core(mut st, Msg.ContextMenu(idx_r), move cmds)
+        assert st.context_index >= 0
+        let wc = ui.Scene.open<Msg>(64u64, 1280.0, 800.0)
+        wc.prefer(.Instant)
+        let shc = ui.FakeShell {}
+        let textc = ui.OutlineText {}
+        let _ = wc.step_with(st.clone(), mut shc, textc, |s, mut v| { draw_ui(s, mut v) })
+        assert wc.slab.shown.find(ui.key("root").child("ctx_overlay").child("ctx_menu")) is .Some(_)
+        let cmds = on_ui_core(mut st, Msg.Action("CopyItem".clone()), move cmds)
+        assert st.context_index == -1
+        assert st.app.clipboard_paths.len() == 1
+
+        // New tab and close it again.
+        let cmds = on_ui_core(mut st, Msg.NewTab, move cmds)
+        assert st.app.tabs.len() == 2
+        let _ = on_ui_core(mut st, Msg.CloseTab(1u64), move cmds)
+        assert st.app.tabs.len() == 1
+
+        // Draw the state after all transitions (preview pane, tabs, dialogs closed).
+        let w = ui.Scene.open<Msg>(64u64, 1280.0, 800.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let text = ui.OutlineText {}
+        let _ = w.step_with(st.clone(), mut sh, text, |s, mut v| { draw_ui(s, mut v) })
+        assert w.slab.shown.find(ui.key("root").child("main").child("info_pane")) is .Some(_)
+    }
+}
+
+test "ui dialogs and status popup draw without failing" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, files.WinFs, files.WinShell } {
+        let _ = std.sys.Fs.make_dir_all("work".clone()) catch { std.sys.IoError { .. } => {} }
+        let st = test_state()
+        let cmds = ui.Cmds.new<Msg>()
+        let cmds = on_ui_core(mut st, Msg.Action("OpenSettings".clone()), move cmds)
+        assert st.app.dialog.kind == .Settings
+        st.status_popup = true
+        let w = ui.Scene.open<Msg>(64u64, 1280.0, 800.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let text = ui.OutlineText {}
+        let _ = w.step_with(st.clone(), mut sh, text, |s, mut v| { draw_ui(s, mut v) })
+        assert w.slab.shown.find(ui.key("root").child("dialog_overlay")) is .Some(_)
+        assert w.slab.shown.find(ui.key("root").child("status_overlay")) is .Some(_)
+        let _ = on_ui_core(mut st, Msg.DialogCancel, move cmds)
+        assert st.app.dialog.kind == .None
+    }
+}
+
+test "ui image rotate action edits PNG in place and refreshes preview" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, files.WinFs, files.WinShell } {
+        let _ = std.sys.Fs.make_dir_all("work".clone()) catch { std.sys.IoError { .. } => {} }
+        let px: Vec<u8> = [255u8, 0, 0, 255, 0, 255, 0, 255]
+        let img = files.ImageRgba { w: 2, h: 1, pixels: px }
+        let png = files.encode_png_rgba(img)
+        let rc = files.write_bytes_file("work\\pic.png", png.view_of())
+        assert rc == files.FS_STATUS_SUCCESS
+        let st = test_state()
+        let idx = item_index(st.clone(), "pic.png")
+        assert idx < 10u64
+        let cmds = ui.Cmds.new<Msg>()
+        let cmds = on_ui_core(mut st, Msg.ToggleItem(idx), move cmds)
+        let cmds = on_ui_core(mut st, Msg.TogglePreview, move cmds)
+        assert st.app.preview_open && st.app.preview.kind == .Image
+        assert st.app.preview.image_width == 2 && st.app.preview.image_height == 1
+        let cmds = on_ui_core(mut st, Msg.Action("RotateRight".clone()), move cmds)
+        assert st.app.preview.image_width == 1 && st.app.preview.image_height == 2
+        let cmds = on_ui_core(mut st, Msg.ZoomPreview(1), move cmds)
+        assert st.preview_zoom > 1.0
+        let cmds = on_ui_core(mut st, Msg.ZoomPreview(0), move cmds)
+        assert st.preview_zoom == 1.0
+        let _ = cmds
+        let w = ui.Scene.open<Msg>(64u64, 1280.0, 800.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let text = ui.OutlineText {}
+        let _ = w.step_with(st.clone(), mut sh, text, |s, mut v| { draw_ui(s, mut v) })
+        assert w.slab.shown.find(ui.key("root").child("main").child("info_pane")) is .Some(_)
+    }
+}
+
+test "ui restores saved session and persists navigation and theme" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, files.WinFs, files.WinShell } {
+        let _ = std.sys.Fs.make_dir_all("work\\docs".clone()) catch { std.sys.IoError { .. } => {} }
+        let _ = files.write_bytes_file("work\\a.txt", std.bytes.of_str("alpha"))
+        let _ = files.write_bytes_file("work\\docs\\c.md", std.bytes.of_str("# c"))
+        let saved = files.SessionState {}
+        let t1 = files.SessionTab {}
+        t1.path = "work".clone()
+        saved.tabs.push(t1)
+        let t2 = files.SessionTab {}
+        t2.path = "work\\docs".clone()
+        saved.tabs.push(t2)
+        saved.selected_tab = 1
+        saved.sidebar_open = false
+        saved.preview_open = true
+        files.session_save(files.session_path(), saved) catch { std.sys.IoError { .. } => { assert false } }
+        let st = new_ui_state("".clone())
+        assert st.app.tabs.len() == 2
+        assert files.state_active_tab(st.app.clone()).path == "work\\docs"
+        assert files.state_active_tab(st.app.clone()).visible.len() == 1
+        assert st.app.preview_open
+        assert !st.app.sidebar_open
+        let cmds = ui.Cmds.new<Msg>()
+        let cmds = on_ui_core(mut st, Msg.Navigate("work".clone()), move cmds)
+        let cmds = on_ui_core(mut st, Msg.Action("SetLightTheme".clone()), move cmds)
+        let loaded = files.session_load(files.session_path())
+        assert loaded.tabs.len() == 2
+        assert loaded.last_path == "work"
+        let loaded_settings = files.Settings.load(files.settings_path())
+        assert loaded_settings.app_theme_mode == .Light
+        let st2 = new_ui_state("".clone())
+        assert st2.app.tabs.len() == 2
+        assert !st2.theme_dark
+        let _ = cmds
+    }
+}
+
+test "ui keyboard selection, path editing, watcher tick and ADS dialog" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, files.WinFs, files.WinShell } {
+        let _ = std.sys.Fs.make_dir_all("work".clone()) catch { std.sys.IoError { .. } => {} }
+        let _ = std.sys.Fs.make_dir_all("work\\sub".clone()) catch { std.sys.IoError { .. } => {} }
+        let _ = files.write_bytes_file("work\\a.txt", std.bytes.of_str("alpha"))
+        let _ = files.write_bytes_file("work\\b.txt", std.bytes.of_str("beta"))
+        let st = test_state()
+        let w = ui.Scene.open<Msg>(64u64, 1280.0, 800.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let text = ui.OutlineText {}
+        let _ = w.step_with(st.clone(), mut sh, text, |s, mut v| { draw_ui(s, mut v) })
+        assert w.slab.shown.find(ui.key("root").child("toolbar").child("crumbs").child("editpath")) is .Some(_)
+
+        // Arrow keys move the selection; Shift extends it.
+        w.input_with(mut st, ui.Input.Key { key: ui.KeyIn.Down },
+            |s, mut v| { draw_ui(s, mut v) },
+            |mut s, move msg, move cmds| { on_ui_core(mut s, move msg, move cmds) })
+        let tab1 = files.state_active_tab(st.app.clone())
+        assert tab1.selection.focused >= 0
+        assert files.selection_count(tab1.selection.clone()) == 1
+        w.input_with(mut st, ui.Input.Key { key: ui.KeyIn.Down, mods: ui.Mods { shift: true } },
+            |s, mut v| { draw_ui(s, mut v) },
+            |mut s, move msg, move cmds| { on_ui_core(mut s, move msg, move cmds) })
+        let tab2 = files.state_active_tab(st.app.clone())
+        assert files.selection_count(tab2.selection.clone()) == 2
+
+        // Home selects the folder, Enter opens it.
+        let cmds = ui.Cmds.new<Msg>()
+        let cmds = on_ui_core(mut st, Msg.SelectionHome(false), move cmds)
+        let tab3 = files.state_active_tab(st.app.clone())
+        assert tab3.selection.focused == 0
+        w.input_with(mut st, ui.Input.Key { key: ui.KeyIn.Enter },
+            |s, mut v| { draw_ui(s, mut v) },
+            |mut s, move msg, move cmds| { on_ui_core(mut s, move msg, move cmds) })
+        assert files.state_active_tab(st.app.clone()).path == "work\\sub"
+
+        // Edit path and submit.
+        let cmds = on_ui_core(mut st, Msg.BeginPathEdit, move cmds)
+        assert st.path_edit
+        assert st.path_text == "work\\sub"
+        let cmds = on_ui_core(mut st, Msg.PathEdited("..".clone()), move cmds)
+        assert st.path_text == ".."
+        let w2 = ui.Scene.open<Msg>(64u64, 1280.0, 800.0)
+        w2.prefer(.Instant)
+        let sh2 = ui.FakeShell {}
+        let text2 = ui.OutlineText {}
+        let _ = w2.step_with(st.clone(), mut sh2, text2, |s, mut v| { draw_ui(s, mut v) })
+        assert w2.slab.shown.find(ui.key("root").child("toolbar").child("path_edit_row")) is .Some(_)
+        let cmds = on_ui_core(mut st, Msg.SubmitPath, move cmds)
+        assert !st.path_edit
+        assert files.state_active_tab(st.app.clone()).path == "work"
+
+        // Watcher tick reschedules the timer even when no handle is active.
+        let cmds = on_ui_core(mut st, Msg.WatchTick, move cmds)
+        assert st.watch_scheduled
+        assert cmds.len() > 0
+
+        // ADS dialog opens for a selected file.
+        let idx_a = item_index(st.clone(), "a.txt")
+        let cmds = on_ui_core(mut st, Msg.SelectItem(idx_a), move cmds)
+        let cmds = on_ui_core(mut st, Msg.Action("CreateAlternateDataStream".clone()), move cmds)
+        assert st.app.dialog.kind == .CreateAlternateDataStream
+        let w3 = ui.Scene.open<Msg>(64u64, 1280.0, 800.0)
+        w3.prefer(.Instant)
+        let sh3 = ui.FakeShell {}
+        let text3 = ui.OutlineText {}
+        let _ = w3.step_with(st.clone(), mut sh3, text3, |s, mut v| { draw_ui(s, mut v) })
+        assert w3.slab.shown.find(ui.key("root").child("dialog_overlay")) is .Some(_)
+        let cmds = on_ui_core(mut st, Msg.DialogCancel, move cmds)
+        assert st.app.dialog.kind == .None
+        let _ = cmds
+    }
+}
+
+test "ui drag-to-folder moves items and context menu exposes new actions" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, files.WinFs, files.WinShell } {
+        let _ = std.sys.Fs.make_dir_all("work".clone()) catch { std.sys.IoError { .. } => {} }
+        let _ = std.sys.Fs.make_dir_all("work\\dest".clone()) catch { std.sys.IoError { .. } => {} }
+        let _ = files.write_bytes_file("work\\a.txt", std.bytes.of_str("alpha"))
+        let st = test_state()
+        let idx_a = item_index(st.clone(), "a.txt")
+        let idx_d = item_index(st.clone(), "dest")
+        assert idx_a < 10u64 && idx_d < 10u64
+        let cmds = ui.Cmds.new<Msg>()
+        let cmds = on_ui_core(mut st, Msg.DropOnItem(idx_a, idx_d), move cmds)
+        assert files.exists_safe("work\\dest\\a.txt".clone())
+        assert !files.exists_safe("work\\a.txt".clone())
+        assert st.app.toast.starts_with("Moved to")
+
+        // Dragging a folder onto itself/descendant is blocked.
+        let idx_dest2 = item_index(st.clone(), "dest")
+        let cmds = on_ui_core(mut st, Msg.DropOnItem(idx_dest2, idx_dest2), move cmds)
+
+        // Context menu on a file shows new action buttons.
+        let idx_inside = item_index(st.clone(), "a.txt")
+        let cmds = on_ui_core(mut st, Msg.ContextMenu(idx_inside), move cmds)
+        let w = ui.Scene.open<Msg>(64u64, 1280.0, 800.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let text = ui.OutlineText {}
+        let _ = w.step_with(st.clone(), mut sh, text, |s, mut v| { draw_ui(s, mut v) })
+        assert w.slab.shown.find(ui.key("root").child("ctx_overlay").child("ctx_menu").child("ctx_ads")) is .Some(_)
+        assert w.slab.shown.find(ui.key("root").child("ctx_overlay").child("ctx_menu").child("ctx_shortcut")) is .Some(_)
+        let _ = cmds
+    }
+}
+
+test "ui settings dialog pages and toggles update settings" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, files.WinFs, files.WinShell } {
+        let _ = std.sys.Fs.make_dir_all("work".clone()) catch { std.sys.IoError { .. } => {} }
+        let st = test_state()
+        let cmds = ui.Cmds.new<Msg>()
+        let cmds = on_ui_core(mut st, Msg.Action("OpenSettings".clone()), move cmds)
+        assert st.app.dialog.kind == .Settings
+        let cmds = on_ui_core(mut st, Msg.SettingsPage(2u64), move cmds)
+        assert st.settings_page == 2u64
+        let w = ui.Scene.open<Msg>(64u64, 1280.0, 800.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let text = ui.OutlineText {}
+        let _ = w.step_with(st.clone(), mut sh, text, |s, mut v| { draw_ui(s, mut v) })
+        assert w.slab.shown.find(ui.key("root").child("dialog_overlay").child("dialog").child("set_pages").child("set_page_2")) is .Some(_)
+        let cmds = on_ui_core(mut st, Msg.Action("ToggleDeletePolicy".clone()), move cmds)
+        assert st.settings.delete_confirmation_policy == .PermanentOnly
+        let cmds = on_ui_core(mut st, Msg.Action("ToggleShowProtectedSystemFiles".clone()), move cmds)
+        assert st.settings.show_protected_system_files
+        let cmds = on_ui_core(mut st, Msg.SettingsPage(0u64), move cmds)
+        let cmds = on_ui_core(mut st, Msg.Action("ToggleSizeUnit".clone()), move cmds)
+        assert st.settings.size_unit_format == .Decimal
+        let cmds = on_ui_core(mut st, Msg.SettingsPage(3u64), move cmds)
+        let cmds = on_ui_core(mut st, Msg.Action("ToggleArchiveFormat".clone()), move cmds)
+        assert st.settings.archive_formats_option == .SevenZip
+        let cmds = on_ui_core(mut st, Msg.Action("ToggleCompressionLevel".clone()), move cmds)
+        assert st.settings.archive_compression_levels_option == .High
+        let cmds = on_ui_core(mut st, Msg.SettingsPage(4u64), move cmds)
+        let w2 = ui.Scene.open<Msg>(64u64, 1280.0, 800.0)
+        w2.prefer(.Instant)
+        let sh2 = ui.FakeShell {}
+        let text2 = ui.OutlineText {}
+        let _ = w2.step_with(st.clone(), mut sh2, text2, |s, mut v| { draw_ui(s, mut v) })
+        assert w2.slab.shown.find(ui.key("root").child("dialog_overlay").child("dialog").child("set_pages").child("set_page_4")) is .Some(_)
+        let cmds = on_ui_core(mut st, Msg.DialogCancel, move cmds)
+        assert st.app.dialog.kind == .None
+        let _ = cmds
+    }
+}
+
+test "ui hides toolbar and status bar when settings disable them" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, files.WinFs, files.WinShell } {
+        let _ = std.sys.Fs.make_dir_all("work".clone()) catch { std.sys.IoError { .. } => {} }
+        let st = test_state()
+        st.settings.show_toolbar = false
+        st.settings.show_status_bar = false
+        let w = ui.Scene.open<Msg>(64u64, 1280.0, 800.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let text = ui.OutlineText {}
+        let _ = w.step_with(st.clone(), mut sh, text, |s, mut v| { draw_ui(s, mut v) })
+        assert w.slab.shown.find(ui.key("root").child("toolbar")) is .None
+        assert w.slab.shown.find(ui.key("root").child("status")) is .None
+        let cmds = ui.Cmds.new<Msg>()
+        let cmds = on_ui_core(mut st, Msg.Action("ToggleToolbar".clone()), move cmds)
+        let cmds = on_ui_core(mut st, Msg.Action("ToggleStatusBar".clone()), move cmds)
+        assert st.settings.show_toolbar && st.settings.show_status_bar
+        let w2 = ui.Scene.open<Msg>(64u64, 1280.0, 800.0)
+        w2.prefer(.Instant)
+        let sh2 = ui.FakeShell {}
+        let text2 = ui.OutlineText {}
+        let _ = w2.step_with(st.clone(), mut sh2, text2, |s, mut v| { draw_ui(s, mut v) })
+        assert w2.slab.shown.find(ui.key("root").child("toolbar")) is .Some(_)
+        assert w2.slab.shown.find(ui.key("root").child("status")) is .Some(_)
+        let _ = cmds
+    }
+}

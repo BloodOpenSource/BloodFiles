@@ -1,0 +1,21 @@
+Package {
+    name: "bloodfiles"
+    version: "0.1.0"
+    entry: "bloodfiles.app.main"
+    windows: Windows {
+        icon: "assets/bloodfiles.ico"
+        product: "BloodFiles"
+        description: "Files file manager ported to Blood"
+        company: "BloodFiles"
+        copyright: "Copyright (c) 2026 BloodFiles"
+    }
+    ffi: .Some { value: Ffi {
+        symbols: ["bloodfiles_*"]
+        windows: Link {
+            c_sources: ["native/win_shell.c", "native/win_fs.c"]
+            c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DUNICODE", "-D_UNICODE"]
+            libs: ["shell32", "ole32", "shlwapi", "uuid", "advapi32", "bcrypt", "crypt32", "wintrust", "version", "user32", "gdi32", "mpr", "netapi32"]
+        }
+    } }
+    deps: [Dep { name: "image", source: .Blood }, Dep { name: "color", source: .Blood }, Dep { name: "math", source: .Blood }, Dep { name: "zip", source: .Blood }, Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "ui.tokens", source: .Blood }, Dep { name: "ui.app", source: .Blood, allow_ffi: true }]
+}

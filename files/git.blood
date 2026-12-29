@@ -1,0 +1,358 @@
+/// Git integration mirroring `GitHelpers`, `GitProperties`, the Git status
+/// columns and the branch/fetch/pull/push actions. Shells out to the installed
+/// `git` executable; degrades to plain `.git` detection when git is missing.
+namespace files
+
+fn run_git(dir: str, args: Vec<str>) -> Option<std.sys.Output> needs { std.sys.Process } {
+    let cmd = std.sys.command("git")
+    std.sys.in_dir(mut cmd, dir)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let out = std.sys.Process.run_status(cmd) catch { _ => return .None }
+    .Some(out)
+}
+
+fn git_success(out: std.sys.Output) -> bool {
+    match out.status {
+        .Code { code } => code == 0,
+        _ => false,
+    }
+}
+
+fn trim_nl(s: str) -> str {
+    std.text.trim_end(s)
+}
+
+fn parse_i64_or(s: str, fallback: i64) -> i64 {
+    std.text.parse_i64(s) catch { _ => fallback }
+}
+
+fn parse_u64_or(s: str, fallback: u64) -> u64 {
+    std.text.parse_u64(s) catch { _ => fallback }
+}
+
+fn find_opt(s: str, needle: str) -> Option<u64> {
+    std.text.find_sub_in(s, 0, s.len(), needle)
+}
+
+/// Walk up from `path` looking for a `.git` directory or file.
+pub fn find_repo_root(path: str) -> str needs { std.sys.Fs, WinFs, WinShell } {
+    let mut_result: Vec<str> = Vec.new()
+    let cur = normalize_path(path)
+    for _ in 0..64 {
+        if cur.len() == 0 { break }
+        let candidate = join_path(cur.clone(), ".git")
+        if exists_safe(candidate) {
+            mut_result.push(cur.clone())
+            return cur
+        }
+        let parent = parent_path(cur.clone())
+        match parent {
+            .Some(p) => {
+                if p.len() == 0 || path_equals(p.clone(), cur.clone()) { break }
+                cur = p
+            },
+            .None => break,
+        }
+    }
+    "".clone()
+}
+
+pub fn is_git_repo(path: str) -> bool needs { std.sys.Fs, WinFs, WinShell } {
+    find_repo_root(path).len() > 0
+}
+
+pub fn git_change_label(change: GitChange) -> str {
+    match change {
+        .Unmodified => "Unmodified",
+        .Added => "Added",
+        .Modified => "Modified",
+        .Deleted => "Deleted",
+        .Renamed => "Renamed",
+        .Untracked => "Untracked",
+        .Conflicted => "Conflicted",
+        .Ignored => "Ignored",
+    }
+}
+
+pub fn git_change_short(change: GitChange) -> str {
+    match change {
+        .Unmodified => "",
+        .Added => "A",
+        .Modified => "M",
+        .Deleted => "D",
+        .Renamed => "R",
+        .Untracked => "U",
+        .Conflicted => "!",
+        .Ignored => "I",
+    }
+}
+
+fn parse_status_pair(x: str, y: str) -> GitChange {
+    if x == "?" && y == "?" { return .Untracked }
+    if x == "!" && y == "!" { return .Ignored }
+    if x == "U" || y == "U" || (x == "A" && y == "A") || (x == "D" && y == "D") { return .Conflicted }
+    if x == "R" || y == "R" { return .Renamed }
+    if x == "A" || y == "A" { return .Added }
+    if x == "D" || y == "D" { return .Deleted }
+    if x == "M" || y == "M" || x == "T" || y == "T" { return .Modified }
+    .Unmodified
+}
+
+/// Parse `git status --porcelain` output into (relative path, change) pairs.
+pub fn parse_git_status(text: str) -> Vec<(str, GitChange)> {
+    let out: Vec<(str, GitChange)> = []
+    for line in std.text.split(text, "\n") {
+        let l = trim_nl(line)
+        if l.len() < 4 { continue }
+        let x = l[0..1].clone()
+        let y = l[1..2].clone()
+        let rest = l[3..l.len()].clone()
+        // Renames are shown as "old -> new"; track the new path.
+        let arrow = find_opt(rest.clone(), " -> ")
+        match arrow {
+            .Some(pos) => { rest = rest[(pos + 4)..rest.len()].clone() }
+            .None => {},
+        }
+        let path = std.text.replace(rest, "\\", "/")
+        out.push((path, parse_status_pair(x, y)))
+    }
+    out
+}
+
+fn change_for_relative(statuses: Vec<(str, GitChange)>, rel: str, is_dir: bool) -> GitChange {
+    let needle = rel
+    let prefix = "${rel}/"
+    let found: GitChange = .Unmodified
+    for pair in statuses {
+        let p = pair.0
+        let c = pair.1
+        if p == needle {
+            return c
+        }
+        if is_dir && p.starts_with(prefix) {
+            found = .Modified
+        }
+    }
+    found
+}
+
+/// Apply working-tree git statuses to listed items under `root`.
+pub fn apply_git_status(items: Vec<FileItem>, root: str) -> Vec<FileItem> needs { std.sys.Fs, std.sys.Process, WinFs, WinShell } {
+    let out: Vec<FileItem> = []
+    if root.len() == 0 {
+        for it in items { out.push(it.clone()) }
+        return out
+    }
+    let res = run_git(root.clone(), ["status", "--porcelain", "--untracked-files=all"])
+    let statuses = match res {
+        .Some(o) => if git_success(o) { parse_git_status(o.stdout.clone()) } else { Vec.new() },
+        .None => Vec.new(),
+    }
+    let root_norm = normalize_path(root.clone())
+    for it in items {
+        let item = it.clone()
+        let full = normalize_path(item.path.clone())
+        let rel = relative_path(root_norm.clone(), full)
+        let rel_posix = std.text.replace(rel, "\\", "/")
+        item.git_status = change_for_relative(statuses, rel_posix, item.is_folder())
+        out.push(item)
+    }
+    out
+}
+
+fn parse_git_log_line(line: str) -> (str, str, str, i64) {
+    let parts = std.text.split(line, "\u{1f}")
+    if parts.len() < 4 { return ("", "", "", 0) }
+    let sha = parts[0].clone()
+    let subject = parts[1].clone()
+    let author = parts[2].clone()
+    let secs = parse_i64_or(parts[3].clone(), 0)
+    (sha, subject, author, secs * 1000)
+}
+
+/// Repository summary for `path` (`GitProperties` / Git status bar).
+pub fn git_info(path: str) -> Option<GitInfo> needs { std.sys.Fs, std.sys.Process, WinFs, WinShell } {
+    let root = find_repo_root(path.clone())
+    if root.len() == 0 { return .None }
+    let info = GitInfo { repo_root: root.clone() }
+    let rev = run_git(root.clone(), ["rev-parse", "--abbrev-ref", "HEAD"])
+    match rev {
+        .Some(o) => {
+            if git_success(o) {
+                let branch = trim_nl(o.stdout.clone())
+                if branch == "HEAD" { info.detached = true } else { info.branch = branch }
+            }
+        },
+        .None => {},
+    }
+    let status = run_git(root.clone(), ["status", "--porcelain=v1", "--branch"])
+    match status {
+        .Some(o) => {
+            if git_success(o) {
+                let dirty = parse_git_status(o.stdout.clone())
+                if dirty.len() > 0 { info.status = .Modified; info.status_label = "Changes".clone() }
+                else { info.status = .Unmodified; info.status_label = "Clean".clone() }
+                for line in std.text.split(o.stdout.clone(), "\n") {
+                    let l = trim_nl(line)
+                    if l.starts_with("## ") {
+                        let ab = find_opt(l.clone(), "ahead ")
+                        match ab {
+                            .Some(p) => {
+                                let tail = l[(p + 6)..l.len()].clone()
+                                let sp = find_opt(tail.clone(), " ")
+                                let num = match sp { .Some(i) => tail[0..i].clone(), .None => tail.clone() }
+                                info.ahead = parse_u64_or(num, 0)
+                            },
+                            .None => {},
+                        }
+                        let bh = find_opt(l.clone(), "behind ")
+                        match bh {
+                            .Some(p) => {
+                                let tail = l[(p + 7)..l.len()].clone()
+                                let sp = find_opt(tail.clone(), " ")
+                                let num = match sp { .Some(i) => tail[0..i].clone(), .None => tail.clone() }
+                                info.behind = parse_u64_or(num, 0)
+                            },
+                            .None => {},
+                        }
+                    }
+                }
+            }
+        },
+        .None => {},
+    }
+    let log = run_git(root.clone(), ["log", "-1", "--format=%H\u{1f}%s\u{1f}%an\u{1f}%ct"])
+    match log {
+        .Some(o) => {
+            if git_success(o) {
+                let (sha, subject, author, ms) = parse_git_log_line(trim_nl(o.stdout.clone()))
+                info.last_commit_sha = sha
+                info.last_commit_message = subject
+                info.last_commit_author = author
+                info.last_commit_date_ms = ms
+            }
+        },
+        .None => {},
+    }
+    .Some(info)
+}
+
+/// Last commit metadata for one file, used by the Git details columns.
+pub fn git_file_commit(root: str, path: str) -> (str, str, str, i64) needs { std.sys.Fs, std.sys.Process, WinFs, WinShell } {
+    let rel = relative_path(root.clone(), path)
+    let log = run_git(root.clone(), ["log", "-1", "--format=%H\u{1f}%s\u{1f}%an\u{1f}%ct", "--", rel])
+    match log {
+        .Some(o) => {
+            if git_success(o) && trim_nl(o.stdout.clone()).len() > 0 {
+                return parse_git_log_line(trim_nl(o.stdout.clone()))
+            }
+        },
+        .None => {},
+    }
+    ("", "", "", 0)
+}
+
+pub fn git_branches(root: str) -> Vec<GitBranch> needs { std.sys.Fs, std.sys.Process, WinFs, WinShell } {
+    let out: Vec<GitBranch> = []
+    let head = match run_git(root.clone(), ["rev-parse", "--abbrev-ref", "HEAD"]) {
+        .Some(o) => if git_success(o) { trim_nl(o.stdout.clone()) } else { "".clone() },
+        .None => "".clone(),
+    }
+    let res = run_git(root.clone(), ["for-each-ref", "--format=%(refname:short)\u{1f}%(objectname)\u{1f}%(subject)\u{1f}%(committerdate:unix)", "refs/heads", "refs/remotes"])
+    match res {
+        .Some(o) => {
+            if !git_success(o) { return out }
+            for line in std.text.split(o.stdout.clone(), "\n") {
+                let l = trim_nl(line)
+                if l.len() == 0 { continue }
+                let parts = std.text.split(l.clone(), "\u{1f}")
+                if parts.len() < 4 { continue }
+                let name = parts[0].clone()
+                if name.ends_with("/HEAD") { continue }
+                let is_remote = name.starts_with("origin/") || name.starts_with("upstream/")
+                out.push(GitBranch {
+                    name: name.clone(),
+                    is_head: name == head,
+                    is_remote,
+                    tip_sha: parts[1].clone(),
+                    tip_message: parts[2].clone(),
+                    tip_time_ms: parse_i64_or(parts[3].clone(), 0) * 1000,
+                })
+            }
+        },
+        .None => {},
+    }
+    out
+}
+
+fn git_command_status(root: str, args: Vec<str>) -> u32 needs { std.sys.Process } {
+    match run_git(root, args) {
+        .Some(o) => if git_success(o) { 0 } else { 1 },
+        .None => FS_STATUS_GENERIC,
+    }
+}
+
+pub fn git_checkout(root: str, branch: str) -> u32 needs { std.sys.Process } {
+    git_command_status(root, ["checkout", branch.clone()])
+}
+
+pub fn git_create_branch(root: str, name: str, checkout: bool) -> u32 needs { std.sys.Process } {
+    if checkout { return git_command_status(root, ["checkout", "-b", name.clone()]) }
+    git_command_status(root, ["branch", name.clone()])
+}
+
+pub fn git_delete_branch(root: str, name: str, force: bool) -> u32 needs { std.sys.Process } {
+    if force { return git_command_status(root, ["branch", "-D", name.clone()]) }
+    git_command_status(root, ["branch", "-d", name.clone()])
+}
+
+pub fn git_fetch(root: str) -> u32 needs { std.sys.Process } {
+    git_command_status(root, ["fetch", "--all", "--prune"])
+}
+
+pub fn git_pull(root: str) -> u32 needs { std.sys.Process } {
+    git_command_status(root, ["pull", "--ff-only"])
+}
+
+pub fn git_push(root: str) -> u32 needs { std.sys.Process } {
+    git_command_status(root, ["push"])
+}
+
+pub fn git_commit(root: str, message: str) -> u32 needs { std.sys.Process } {
+    git_command_status(root, ["commit", "-m", message.clone()])
+}
+
+/// Run `git clone <url> <dest>`; returns 0 on success.
+pub fn git_clone(url: str, dest: str) -> u32 needs { std.sys.Process } {
+    git_command_status(".".clone(), ["clone", url.clone(), dest.clone()])
+}
+
+pub fn git_init(dir: str) -> u32 needs { std.sys.Process } {
+    git_command_status(dir, ["init"])
+}
+
+/// Recent commit lines (`git log`).
+pub fn git_log(root: str, max: u64) -> Vec<str> needs { std.sys.Fs, std.sys.Process, WinFs, WinShell } {
+    let out: Vec<str> = []
+    let count = "".clone()
+    std.text.push_u64(mut count, max)
+    let res = run_git(root, ["log", "-n", count.clone(), "--format=%h %ad %an %s", "--date=short"])
+    match res {
+        .Some(o) => {
+            if !git_success(o) { return out }
+            for line in std.text.split(o.stdout.clone(), "
+") {
+                let l = trim_nl(line)
+                if l.len() > 0 { out.push(l) }
+            }
+        },
+        .None => {},
+    }
+    out
+}
+
+/// Format a commit time for the Git column (`DateTimeFormat.Application` short form).
+pub fn git_commit_date_label(ms: i64) -> str needs { std.sys.Clock } {
+    if ms <= 0 { return "".clone() }
+    format_datetime_local(ms, .Application)
+}

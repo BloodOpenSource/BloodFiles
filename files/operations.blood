@@ -1,0 +1,448 @@
+/// File operations and the status center, mirroring `FileOperationsViewModel`,
+/// `StatusCenterViewModel`, `OngoingTasks` and the copy/move/delete/rename/
+/// extract/compress/restore actions.
+namespace files
+
+pub struct OperationSummary {
+    pub status: u32 = 0
+    pub files: u64 = 0
+    pub folders: u64 = 0
+    pub bytes: u64 = 0
+    pub skipped: u64 = 0
+    pub errors: Vec<str> = Vec.new()
+    pub paths: Vec<str> = Vec.new()
+    pub requires_confirmation: bool = false
+}
+
+pub struct StatusCenter {
+    pub items: Vec<StatusItem> = Vec.new()
+    pub next_id: u64 = 1
+    pub max_history: u64 = 100
+}
+
+pub fn new_status_center() -> StatusCenter {
+    StatusCenter {}
+}
+
+pub fn status_find(center: StatusCenter, id: u64) -> Option<u64> {
+    for i in 0..center.items.len() {
+        if center.items[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn status_begin(mut center: StatusCenter, kind: StatusItemKind, title: str, detail: str, now_ms: i64) -> u64 {
+    let id = center.next_id
+    center.next_id += 1
+    center.items.push(StatusItem {
+        id,
+        kind,
+        title: title.clone(),
+        detail: detail.clone(),
+        state: .Running,
+        started_ms: now_ms,
+    })
+    if center.items.len() > center.max_history {
+        // drop the oldest finished entry first
+        for i in 0..center.items.len() {
+            if center.items[i].state != .Running {
+                let _ = center.items.try_remove(i)
+                break
+            }
+        }
+    }
+    id
+}
+
+pub fn status_progress(mut center: StatusCenter, id: u64, progress: f32, bytes_done: u64, bytes_total: u64, speed_bps: u64, eta_ms: u64) -> () {
+    match status_find(center.clone(), id) {
+        .Some(i) => {
+            center.items[i].progress = progress
+            center.items[i].bytes_done = bytes_done
+            center.items[i].bytes_total = bytes_total
+            center.items[i].speed_bps = speed_bps
+            center.items[i].eta_ms = eta_ms
+        },
+        .None => {},
+    }
+}
+
+pub fn status_complete(mut center: StatusCenter, id: u64, detail: str, now_ms: i64) -> () {
+    match status_find(center.clone(), id) {
+        .Some(i) => {
+            center.items[i].state = .Completed
+            center.items[i].progress = 1.0
+            center.items[i].detail = detail.clone()
+            center.items[i].finished_ms = now_ms
+        },
+        .None => {},
+    }
+}
+
+pub fn status_fail(mut center: StatusCenter, id: u64, error: str, now_ms: i64) -> () {
+    match status_find(center.clone(), id) {
+        .Some(i) => {
+            center.items[i].state = .Failed
+            center.items[i].error = error.clone()
+            center.items[i].finished_ms = now_ms
+        },
+        .None => {},
+    }
+}
+
+pub fn status_cancel(mut center: StatusCenter, id: u64, now_ms: i64) -> () {
+    match status_find(center.clone(), id) {
+        .Some(i) => {
+            center.items[i].state = .Cancelled
+            center.items[i].finished_ms = now_ms
+        },
+        .None => {},
+    }
+}
+
+pub fn status_dismiss(mut center: StatusCenter, id: u64) -> bool {
+    match status_find(center.clone(), id) {
+        .Some(i) => {
+            let _ = center.items.try_remove(i)
+            true
+        },
+        .None => false,
+    }
+}
+
+pub fn status_clear_finished(mut center: StatusCenter) -> () {
+    let keep: Vec<StatusItem> = []
+    for it in center.items {
+        if it.state == .Running { keep.push(it.clone()) }
+    }
+    center.items = keep
+}
+
+pub fn status_running_count(center: StatusCenter) -> u64 {
+    let n: u64 = 0
+    for it in center.items {
+        if it.state == .Running { n += 1 }
+    }
+    n
+}
+
+pub fn operation_kind_label(kind: FileOperationKind) -> str {
+    match kind {
+        .CreateNew => "Create".clone(),
+        .Rename => "Rename".clone(),
+        .Copy => "Copy".clone(),
+        .Move => "Move".clone(),
+        .Extract => "Extract".clone(),
+        .Recycle => "Recycle".clone(),
+        .Restore => "Restore".clone(),
+        .Delete => "Delete".clone(),
+        .CreateLink => "Create link".clone(),
+        .Prepare => "Prepare".clone(),
+        .Compressed => "Compress".clone(),
+        .Git => "Git".clone(),
+        .InstallFont => "Install font".clone(),
+    }
+}
+
+fn record_error(mut summary: OperationSummary, path: str, msg: str) -> () {
+    summary.errors.push("${path}: ${msg}")
+}
+
+/// Copy every source into `dest_dir` using the configured conflict policy.
+pub fn copy_paths(sources: Vec<str>, dest_dir: str, conflict: ConflictResolution) -> OperationSummary needs { std.sys.Fs, WinFs, WinShell } {
+    let summary = OperationSummary {}
+    if !item_is_folder(dest_dir.clone()) {
+        summary.status = FS_STATUS_NOT_A_FOLDER
+        record_error(mut summary, dest_dir.clone(), "Destination is not a folder")
+        return summary
+    }
+    for src in sources {
+        let name = file_name(src.clone())
+        if name.len() == 0 {
+            record_error(mut summary, src.clone(), "Invalid source")
+            continue
+        }
+        let dest = join_path(dest_dir.clone(), name.clone())
+        let r = copy_item(src.clone(), dest, conflict)
+        if r.status != FS_STATUS_SUCCESS {
+            summary.status = r.status
+            record_error(mut summary, src.clone(), if r.error.len() > 0 { r.error.clone() } else { "Copy failed" })
+            continue
+        }
+        if r.skipped {
+            summary.skipped += 1
+        } else {
+            if item_is_folder(src.clone()) { summary.folders += 1 } else { summary.files += 1 }
+            summary.bytes += r.bytes
+            summary.paths.push(r.path.clone())
+        }
+    }
+    summary
+}
+
+/// Move every source into `dest_dir`.
+pub fn move_paths(sources: Vec<str>, dest_dir: str, conflict: ConflictResolution) -> OperationSummary needs { std.sys.Fs, WinFs, WinShell } {
+    let summary = OperationSummary {}
+    if !item_is_folder(dest_dir.clone()) {
+        summary.status = FS_STATUS_NOT_A_FOLDER
+        record_error(mut summary, dest_dir.clone(), "Destination is not a folder")
+        return summary
+    }
+    for src in sources {
+        let name = file_name(src.clone())
+        if name.len() == 0 {
+            record_error(mut summary, src.clone(), "Invalid source")
+            continue
+        }
+        let dest = join_path(dest_dir.clone(), name.clone())
+        let r = move_item(src.clone(), dest, conflict)
+        if r.status != FS_STATUS_SUCCESS {
+            summary.status = r.status
+            record_error(mut summary, src.clone(), if r.error.len() > 0 { r.error.clone() } else { "Move failed" })
+            continue
+        }
+        if r.skipped {
+            summary.skipped += 1
+        } else {
+            if item_is_folder(src.clone()) { summary.folders += 1 } else { summary.files += 1 }
+            summary.bytes += r.bytes
+            summary.paths.push(r.path.clone())
+        }
+    }
+    summary
+}
+
+pub fn delete_requires_confirmation(permanent: bool, policy: DeletePolicy, confirmed: bool) -> bool {
+    if confirmed { return false }
+    match policy {
+        .Always => true,
+        .PermanentOnly => permanent,
+        .Never => false,
+    }
+}
+
+/// Delete or recycle paths. `permanent=false` sends items to the Recycle Bin.
+pub fn delete_paths(paths: Vec<str>, permanent: bool, policy: DeletePolicy, confirmed: bool) -> OperationSummary needs { std.sys.Fs, WinFs, WinShell } {
+    let summary = OperationSummary {}
+    if delete_requires_confirmation(permanent, policy, confirmed) {
+        summary.requires_confirmation = true
+        summary.status = FS_STATUS_IN_PROGRESS
+        return summary
+    }
+    for p in paths {
+        let is_dir = item_is_folder(p.clone())
+        let size = if is_dir { 0 } else { item_size(p.clone()) }
+        let rc = delete_item(p.clone(), permanent)
+        if rc != FS_STATUS_SUCCESS {
+            summary.status = rc
+            record_error(mut summary, p.clone(), "Delete failed")
+            continue
+        }
+        if is_dir { summary.folders += 1 } else { summary.files += 1 }
+        summary.bytes += size
+    }
+    summary
+}
+
+pub fn recycle_paths(paths: Vec<str>) -> OperationSummary needs { std.sys.Fs, WinFs, WinShell } {
+    delete_paths(paths, false, .Never, true)
+}
+
+pub fn restore_recycle_paths(items: Vec<FileItem>) -> OperationSummary needs { std.sys.Fs, WinFs, WinShell } {
+    let summary = OperationSummary {}
+    for it in items {
+        let r = restore_recycle_item(it)
+        if r.status != FS_STATUS_SUCCESS {
+            summary.status = r.status
+            record_error(mut summary, r.path.clone(), if r.error.len() > 0 { r.error.clone() } else { "Restore failed" })
+            continue
+        }
+        summary.files += 1
+        summary.bytes += r.bytes
+        summary.paths.push(r.path.clone())
+    }
+    summary
+}
+
+pub fn rename_path(path: str, new_name: str) -> FsResult needs { std.sys.Fs, WinFs, WinShell } {
+    match validate_name(new_name.clone()) {
+        .Some(err) => return fs_result_error(FS_STATUS_GENERIC, path, err),
+        .None => {},
+    }
+    let parent = parent_path(path.clone()) ?? "".clone()
+    if parent.len() == 0 { return fs_result_error(FS_STATUS_GENERIC, path, "Cannot rename root") }
+    let dest = join_path(parent, new_name.clone())
+    if path_equals(path.clone(), dest.clone()) {
+        return FsResult { status: FS_STATUS_SUCCESS, path: dest, bytes: 0, skipped: true, error: "" }
+    }
+    if exists_safe(dest.clone()) {
+        return fs_result_error(FS_STATUS_ALREADY_EXISTS, dest, "An item with this name already exists")
+    }
+    let rc = rename_item(path.clone(), dest.clone())
+    if rc != FS_STATUS_SUCCESS { return fs_result_error(rc, dest, "Rename failed") }
+    let size = if item_is_folder(dest.clone()) { 0 } else { item_size(dest.clone()) }
+    FsResult { status: FS_STATUS_SUCCESS, path: dest, bytes: size, skipped: false, error: "" }
+}
+
+pub fn create_folder_in(parent: str, desired_name: str) -> FsResult needs { std.sys.Fs, WinFs, WinShell } {
+    let name = if desired_name.len() == 0 { "New folder".clone() } else { desired_name.clone() }
+    match validate_name(name.clone()) {
+        .Some(err) => return fs_result_error(FS_STATUS_GENERIC, join_path(parent.clone(), name), err),
+        .None => {},
+    }
+    let dest = unique_available_path(parent.clone(), name.clone(), true)
+    let rc = create_folder(dest.clone())
+    if rc != FS_STATUS_SUCCESS { return fs_result_error(rc, dest, "Could not create folder") }
+    FsResult { status: FS_STATUS_SUCCESS, path: dest, bytes: 0, skipped: false, error: "" }
+}
+
+pub fn create_file_in(parent: str, desired_name: str) -> FsResult needs { std.sys.Fs, WinFs, WinShell } {
+    let name = if desired_name.len() == 0 { "New file.txt".clone() } else { desired_name.clone() }
+    match validate_name(name.clone()) {
+        .Some(err) => return fs_result_error(FS_STATUS_GENERIC, join_path(parent.clone(), name), err),
+        .None => {},
+    }
+    let dest = unique_available_path(parent.clone(), name.clone(), false)
+    let rc = create_file(dest.clone())
+    if rc != FS_STATUS_SUCCESS { return fs_result_error(rc, dest, "Could not create file") }
+    FsResult { status: FS_STATUS_SUCCESS, path: dest, bytes: 0, skipped: false, error: "" }
+}
+
+pub fn extract_paths(archives: Vec<str>, dest_dir: str, conflict: ConflictResolution) -> OperationSummary needs { std.sys.Fs, WinFs, WinShell , std.sys.Process} {
+    let summary = OperationSummary {}
+    let _ = std.sys.Fs.make_dir_all(dest_dir.clone()) catch { std.sys.IoError { .. } => {} }
+    for a in archives {
+        let res = extract_archive(a.clone(), dest_dir.clone(), conflict)
+        if res.status != FS_STATUS_SUCCESS {
+            summary.status = res.status
+            record_error(mut summary, a.clone(), if res.error.len() > 0 { res.error.clone() } else { "Extract failed" })
+            continue
+        }
+        summary.files += res.files
+        summary.bytes += res.bytes
+        summary.paths.push(res.dest.clone())
+    }
+    summary
+}
+
+pub fn compress_selection(paths: Vec<str>, archive_path: str, format: ArchiveFormat, level: CompressionLevel) -> OperationSummary needs { std.sys.Fs, WinFs, WinShell , std.sys.Process} {
+    let summary = OperationSummary {}
+    let r = compress_paths(paths, archive_path.clone(), format, level)
+    if r.status != FS_STATUS_SUCCESS {
+        summary.status = r.status
+        record_error(mut summary, archive_path.clone(), if r.error.len() > 0 { r.error.clone() } else { "Compress failed" })
+        return summary
+    }
+    summary.files = 1
+    summary.bytes = r.bytes
+    summary.paths.push(archive_path.clone())
+    summary
+}
+
+pub fn flatten_paths(paths: Vec<str>) -> OperationSummary needs { std.sys.Fs, WinFs, WinShell } {
+    let summary = OperationSummary {}
+    for p in paths {
+        let r = flatten_folder(p.clone())
+        if r.status != FS_STATUS_SUCCESS {
+            summary.status = r.status
+            record_error(mut summary, p.clone(), if r.error.len() > 0 { r.error.clone() } else { "Flatten failed" })
+            continue
+        }
+        summary.bytes += r.bytes
+        summary.paths.push(r.path.clone())
+    }
+    summary
+}
+
+pub fn create_shortcuts_in(paths: Vec<str>, dest_dir: str) -> OperationSummary needs { std.sys.Fs, WinFs, WinShell } {
+    let summary = OperationSummary {}
+    for p in paths {
+        let base = if item_is_folder(p.clone()) { file_name(p.clone()) } else { file_stem(file_name(p.clone())) }
+        let lnk = unique_available_path(dest_dir.clone(), "${base}.lnk", false)
+        let rc = create_shortcut(lnk.clone(), p.clone(), "".clone(), "".clone(), parent_path(p.clone()) ?? "".clone())
+        if rc != FS_STATUS_SUCCESS {
+            summary.status = rc
+            record_error(mut summary, p.clone(), "Could not create shortcut")
+            continue
+        }
+        summary.files += 1
+        summary.paths.push(lnk)
+    }
+    summary
+}
+
+pub fn format_operation_summary(s: OperationSummary) -> str {
+    let parts: Vec<str> = []
+    if s.files > 0 { parts.push("${format_count(s.files)} files") }
+    if s.folders > 0 { parts.push("${format_count(s.folders)} folders") }
+    if s.skipped > 0 { parts.push("${format_count(s.skipped)} skipped") }
+    if s.errors.len() > 0 { parts.push("${format_count(s.errors.len())} errors") }
+    if parts.len() == 0 { return "No changes".clone() }
+    std.text.join(parts, ", ")
+}
+
+pub fn bulk_rename_preview(paths: Vec<str>, pattern: str, start: u64, digits: u64) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let n = paths.len()
+    for i in 0..n {
+        let path = paths[i].clone()
+        let old_name = file_name(path.clone())
+        let is_dir = path_ends_with_sep(path.clone())
+        let stem = if is_dir { old_name.clone() } else { file_stem(old_name.clone()) }
+        let ext = if is_dir { "".clone() } else { path_extension(old_name.clone()) }
+        let result = pattern.clone()
+        result = std.text.replace(result, "%name%", stem.clone())
+        result = std.text.replace(result, "%ext%", ext.clone())
+        let counter = start + i
+        let num = "".clone()
+        std.text.push_u64(mut num, counter)
+        let padded = pad_number(counter, digits)
+        result = std.text.replace(result, "%counter%", padded.clone())
+        result = std.text.replace(result, "%n%", padded.clone())
+        result = std.text.replace(result, "%date%", "2026-01-01".clone())
+        if !is_dir && ext.len() > 0 && !result.ends_with(ext.clone()) {
+            result = "${result}${ext}"
+        }
+        out.push((path, result))
+    }
+    out
+}
+
+fn pad_number(n: u64, digits: u64) -> str {
+    let s = "".clone()
+    std.text.push_u64(mut s, n)
+    let want = if digits == 0 { 1 } else { digits }
+    if s.len() >= want { return s }
+    let pad = want - s.len()
+    let out = "".clone()
+    for _ in 0..pad { std.text.push_byte(mut out, 48) }
+    std.text.push(mut out, s.clone())
+    out
+}
+
+fn path_ends_with_sep(path: str) -> bool {
+    path.ends_with("\\") || path.ends_with("/")
+}
+
+/// Apply a bulk rename. Returns the per-path results; errors leave the original name.
+pub fn bulk_rename_apply(paths: Vec<str>, pattern: str, start: u64, digits: u64) -> OperationSummary needs { std.sys.Fs, WinFs, WinShell } {
+    let summary = OperationSummary {}
+    let plan = bulk_rename_preview(paths, pattern, start, digits)
+    let taken: Vec<str> = []
+    for pair in plan {
+        let old_path = pair.0.clone()
+        let new_name = pair.1.clone()
+        let parent = parent_path(old_path.clone()) ?? "".clone()
+        let dest = join_path(parent, new_name.clone())
+        let rc = rename_item(old_path.clone(), dest.clone())
+        if rc != FS_STATUS_SUCCESS {
+            summary.status = rc
+            record_error(mut summary, old_path.clone(), "Rename failed")
+            continue
+        }
+        summary.files += 1
+        summary.paths.push(dest.clone())
+        taken.push(new_name)
+    }
+    summary
+}

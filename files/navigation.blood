@@ -1,0 +1,367 @@
+/// Navigation, history, breadcrumbs, path entry resolution and the sidebar
+/// model mirroring `NavigationHelpers`, `NavigationToolbarViewModel`,
+/// `SidebarViewModel` and the `INavigationControlItem` hierarchy.
+namespace files
+
+pub const PATH_HOME: str = "Home"
+pub const PATH_RECYCLE_BIN: str = "Shell:RecycleBinFolder"
+pub const PATH_NETWORK: str = "Shell:NetworkPlacesFolder"
+pub const PATH_MY_COMPUTER: str = "Shell:MyComputerFolder"
+pub const PATH_LIBRARIES: str = "Shell:Libraries"
+pub const PATH_WSL_ROOT: str = "Shell:WSL"
+
+pub fn is_home_path(path: str) -> bool {
+    let q = ascii_lower(std.text.trim(path))
+    q == "home" || q == "shell:home"
+}
+
+pub fn is_my_computer_path(path: str) -> bool {
+    let q = ascii_lower(std.text.trim(path))
+    q == "shell:mycomputerfolder" || q == "this pc" || q == "my computer"
+}
+
+pub fn is_network_path(path: str) -> bool {
+    let q = ascii_lower(std.text.trim(path))
+    q == "shell:networkplacesfolder" || q == "network"
+}
+
+pub fn is_libraries_root_path(path: str) -> bool {
+    let q = ascii_lower(std.text.trim(path))
+    q == "shell:libraries" || q == "libraries"
+}
+
+pub fn is_special_path(path: str) -> bool {
+    is_home_path(path.clone()) || is_my_computer_path(path.clone()) || is_network_path(path.clone())
+        || is_libraries_root_path(path.clone()) || is_recycle_bin_path(path.clone())
+        || ascii_lower(path).starts_with("tag:") || ascii_lower(path).starts_with("shell:")
+}
+
+/// Canonicalize aliases like "Recycle Bin" or "This PC" to their shell paths.
+pub fn canonical_special_path(path: str) -> str {
+    if is_home_path(path.clone()) { return PATH_HOME.clone() }
+    if is_my_computer_path(path.clone()) { return PATH_MY_COMPUTER.clone() }
+    if is_network_path(path.clone()) { return PATH_NETWORK.clone() }
+    if is_libraries_root_path(path.clone()) { return PATH_LIBRARIES.clone() }
+    let q = ascii_lower(std.text.trim(path))
+    if q == "recycle bin" || q == "recyclebin" { return PATH_RECYCLE_BIN.clone() }
+    path.clone()
+}
+
+pub fn navigation_title(path: str) -> str {
+    if is_home_path(path.clone()) { return "Home".clone() }
+    if is_recycle_bin_path(path.clone()) { return "Recycle Bin".clone() }
+    if is_my_computer_path(path.clone()) { return "This PC".clone() }
+    if is_network_path(path.clone()) { return "Network".clone() }
+    if is_libraries_root_path(path.clone()) { return "Libraries".clone() }
+    let q = ascii_lower(path)
+    if q.starts_with("tag:") { return "Tag".clone() }
+    if is_drive_root(path.clone()) {
+        let root = path_root(path)
+        return root
+    }
+    let name = file_name(path.clone())
+    if name.len() > 0 { return name }
+    path.clone()
+}
+
+/// Breadcrumbs for the address bar, including special shell locations.
+pub fn path_crumbs(path: str) -> Vec<PathCrumb> {
+    let crumbs: Vec<PathCrumb> = []
+    if is_home_path(path.clone()) {
+        crumbs.push(PathCrumb { name: "Home".clone(), path: PATH_HOME.clone(), is_root: true })
+        return crumbs
+    }
+    if is_my_computer_path(path.clone()) {
+        crumbs.push(PathCrumb { name: "This PC".clone(), path: PATH_MY_COMPUTER.clone(), is_root: true })
+        return crumbs
+    }
+    if is_network_path(path.clone()) {
+        crumbs.push(PathCrumb { name: "Network".clone(), path: PATH_NETWORK.clone(), is_root: true })
+        return crumbs
+    }
+    if is_libraries_root_path(path.clone()) {
+        crumbs.push(PathCrumb { name: "Libraries".clone(), path: PATH_LIBRARIES.clone(), is_root: true })
+        return crumbs
+    }
+    if is_recycle_bin_path(path.clone()) {
+        crumbs.push(PathCrumb { name: "Recycle Bin".clone(), path: PATH_RECYCLE_BIN.clone(), is_root: true })
+        return crumbs
+    }
+    let lower = ascii_lower(path.clone())
+    if lower.starts_with("tag:") {
+        crumbs.push(PathCrumb { name: "Tags".clone(), path: PATH_HOME.clone(), is_root: true })
+        crumbs.push(PathCrumb { name: path[4..path.len()].clone(), path: path.clone(), is_root: false })
+        return crumbs
+    }
+    breadcrumbs(path)
+}
+
+/// Resolve a path typed into the address bar or passed to the CLI.
+pub fn resolve_navigation_path(input: str, current_dir: str, aliases: Vec<FolderAlias>, home_dir: str) -> str {
+    let raw = strip_quotes(std.text.trim(input.clone()))
+    if raw.len() == 0 { return "".clone() }
+    let lower = ascii_lower(raw.clone())
+    if lower == "home" || lower == "~" {
+        if lower == "~" && home_dir.len() > 0 { return normalize_path(home_dir.clone()) }
+        return PATH_HOME.clone()
+    }
+    if lower == "recycle bin" || lower == "recyclebin" { return PATH_RECYCLE_BIN.clone() }
+    if lower == "this pc" || lower == "my computer" { return PATH_MY_COMPUTER.clone() }
+    if lower == "network" { return PATH_NETWORK.clone() }
+    if lower == "libraries" { return PATH_LIBRARIES.clone() }
+    for al in aliases {
+        if eq_ignore_case(al.name.clone(), raw.clone()) {
+            return normalize_path(al.path.clone())
+        }
+    }
+    let expanded = raw.clone()
+    if home_dir.len() > 0 {
+        expanded = std.text.replace(expanded, "%USERPROFILE%", home_dir.clone())
+        expanded = std.text.replace(expanded, "%userprofile%", home_dir.clone())
+        expanded = std.text.replace(expanded, "%homepath%", home_dir.clone())
+        if expanded.starts_with("~\\") || expanded.starts_with("~/") {
+            expanded = "${home_dir}${expanded[1..expanded.len()]}"
+        }
+    }
+    if ascii_lower(expanded.clone()).starts_with("shell:") { return canonical_special_path(expanded) }
+    if is_absolute(expanded.clone()) || is_unc(expanded.clone()) || is_wsl_path(expanded.clone()) {
+        return normalize_path(expanded.clone())
+    }
+    if current_dir.len() > 0 && !is_special_path(current_dir.clone()) {
+        return normalize_path(join_path(current_dir, expanded.clone()))
+    }
+    normalize_path(expanded)
+}
+
+/// History stack of one tab (`TabHistory` / `NavigationHistory`).
+pub struct NavHistory {
+    pub entries: Vec<str> = Vec.new()
+    pub index: u64 = 0
+}
+
+pub fn nav_new(path: str) -> NavHistory {
+    NavHistory { entries: [path.clone()], index: 0 }
+}
+
+pub fn nav_current(h: NavHistory) -> str {
+    if h.entries.len() == 0 { return "".clone() }
+    let i = if h.index >= h.entries.len() { h.entries.len() - 1 } else { h.index }
+    h.entries[i].clone()
+}
+
+pub fn nav_can_back(h: NavHistory) -> bool {
+    h.entries.len() > 0 && h.index > 0
+}
+
+pub fn nav_can_forward(h: NavHistory) -> bool {
+    h.index + 1 < h.entries.len()
+}
+
+pub fn nav_push(mut h: NavHistory, path: str) -> () {
+    let cur = nav_current(h.clone())
+    if path_equals(cur.clone(), path.clone()) { return }
+    let keep: Vec<str> = []
+    for i in 0..h.entries.len() {
+        if i <= h.index { keep.push(h.entries[i].clone()) }
+    }
+    keep.push(path.clone())
+    h.entries = keep
+    h.index = if h.entries.len() > 0 { h.entries.len() - 1 } else { 0 }
+}
+
+pub fn nav_back(mut h: NavHistory) -> str {
+    if !nav_can_back(h.clone()) { return nav_current(h.clone()) }
+    h.index -= 1
+    nav_current(h.clone())
+}
+
+pub fn nav_forward(mut h: NavHistory) -> str {
+    if !nav_can_forward(h.clone()) { return nav_current(h.clone()) }
+    h.index += 1
+    nav_current(h.clone())
+}
+
+pub fn nav_up(path: str) -> str {
+    if is_home_path(path.clone()) || is_special_path(path.clone()) { return path.clone() }
+    match parent_path(path.clone()) {
+        .Some(p) => if p.len() > 0 { p } else { path.clone() },
+        .None => path.clone(),
+    }
+}
+
+/// Parent for the "Up" action: a drive root goes to This PC.
+pub fn navigate_up_target(path: str) -> str {
+    if is_home_path(path.clone()) || is_recycle_bin_path(path.clone()) || is_network_path(path.clone())
+        || is_my_computer_path(path.clone()) || is_libraries_root_path(path.clone()) {
+        return path.clone()
+    }
+    if is_drive_root(path.clone()) { return PATH_MY_COMPUTER.clone() }
+    let p = nav_up(path.clone())
+    if p.len() == 0 { PATH_MY_COMPUTER.clone() } else { p }
+}
+
+pub fn sidebar_section_label(section: SidebarSection) -> str {
+    match section {
+        .Home => "Home".clone(),
+        .Pinned => "Quick access".clone(),
+        .Library => "Libraries".clone(),
+        .Drives => "Drives".clone(),
+        .CloudDrives => "Cloud".clone(),
+        .Network => "Network".clone(),
+        .Wsl => "Linux".clone(),
+        .FileTags => "Tags".clone(),
+        .RecycleBin => "Recycle Bin".clone(),
+    }
+}
+
+fn sidebar_entry(path: str, label: str, kind: FileKind, section: SidebarSection, icon: str) -> SidebarEntry {
+    SidebarEntry {
+        id: normalize_path(path.clone()),
+        label: label.clone(),
+        path: path.clone(),
+        kind,
+        section,
+        icon: icon.clone(),
+        pinned: section == .Pinned,
+        expanded: true,
+    }
+}
+
+/// Build the navigation pane entries respecting the sidebar settings.
+pub fn build_sidebar(
+    settings: Settings,
+    drives: Vec<DriveInfo>,
+    pinned: Vec<str>,
+    aliases: Vec<FolderAlias>,
+    tags: Vec<Tag>,
+    wsl: Vec<WslDistro>,
+    network: Vec<NetworkLocation>,
+    home_dir: str,
+) -> Vec<SidebarEntry> {
+    let out: Vec<SidebarEntry> = []
+    out.push(sidebar_entry(PATH_HOME.clone(), "Home".clone(), .Folder, .Home, "home"))
+    if settings.show_pinned_section {
+        for p in pinned {
+            let label = file_name(p.clone())
+            if label.len() == 0 { continue }
+            out.push(sidebar_entry(p, label, .Folder, .Pinned, "folder"))
+        }
+        for al in aliases {
+            if al.name.len() == 0 || al.path.len() == 0 { continue }
+            out.push(sidebar_entry(al.path.clone(), al.name.clone(), .Alias, .Pinned, "folder-alias"))
+        }
+        if pinned.len() == 0 && aliases.len() == 0 && home_dir.len() > 0 {
+            let quick: Vec<(str, str)> = [
+                ("Desktop", "desktop"), ("Downloads", "downloads"), ("Documents", "documents"),
+                ("Pictures", "pictures"), ("Music", "music"), ("Videos", "videos"),
+            ]
+            for pair in quick {
+                let p = join_path(home_dir.clone(), pair.0.clone())
+                out.push(sidebar_entry(p, pair.0.clone(), .Folder, .Pinned, pair.1.clone()))
+            }
+        }
+    }
+    if settings.show_drives_section || settings.show_cloud_drives_section {
+        for d in drives {
+            if d.kind == .Cloud || d.kind == .Network {
+                if !settings.show_cloud_drives_section { continue }
+                let label = if d.label.len() > 0 { d.label.clone() } else { d.root.clone() }
+                out.push(sidebar_entry(d.root.clone(), label, .Drive, .CloudDrives, "cloud"))
+            } else {
+                if !settings.show_drives_section { continue }
+                let label = if d.label.len() > 0 { "${d.label} (${d.root})" } else { d.root.clone() }
+                out.push(sidebar_entry(d.root.clone(), label, .Drive, .Drives, "drive"))
+            }
+        }
+    }
+    if settings.show_network_section {
+        for n in network {
+            let label = if n.name.len() > 0 { n.name.clone() } else { n.path.clone() }
+            out.push(sidebar_entry(n.path.clone(), label, .Network, .Network, "network"))
+        }
+    }
+    if settings.show_wsl_section {
+        for distro in wsl {
+            let p = "\\\\wsl$\\${distro.name}"
+            out.push(sidebar_entry(p, distro.name.clone(), .Folder, .Wsl, "linux"))
+        }
+    }
+    if settings.show_file_tags_section {
+        for tag in tags {
+            out.push(SidebarEntry {
+                id: "tag:${tag.uid}",
+                label: tag.name.clone(),
+                path: "Tag:${tag.uid}",
+                kind: .Folder,
+                section: .FileTags,
+                icon: "tag",
+                color: tag.color.clone(),
+                pinned: false,
+                expanded: true,
+            })
+        }
+    }
+    out.push(sidebar_entry(PATH_RECYCLE_BIN.clone(), "Recycle Bin".clone(), .RecycleBin, .RecycleBin, "recycle"))
+    out
+}
+
+pub fn new_tab_state(id: u64, path: str) -> TabState {
+    TabState {
+        id,
+        path: path.clone(),
+        title: navigation_title(path.clone()),
+        history: [path.clone()],
+        history_index: 0,
+        is_home: is_home_path(path.clone()),
+        is_recycle_bin: is_recycle_bin_path(path.clone()),
+    }
+}
+
+/// Apply a navigation to a tab state, maintaining history.
+pub fn tab_navigate(mut tab: TabState, path: str, record_history: bool) -> () {
+    let target = if path.len() == 0 { PATH_HOME.clone() } else { path.clone() }
+    if record_history {
+        let cur = tab.path.clone()
+        if !path_equals(cur.clone(), target.clone()) {
+            let keep: Vec<str> = []
+            for i in 0..tab.history.len() {
+                if i <= tab.history_index { keep.push(tab.history[i].clone()) }
+            }
+            keep.push(target.clone())
+            tab.history = keep
+            tab.history_index = if tab.history.len() > 0 { tab.history.len() - 1 } else { 0 }
+        }
+    }
+    tab.path = target.clone()
+    tab.title = navigation_title(target.clone())
+    tab.is_home = is_home_path(target.clone())
+    tab.is_recycle_bin = is_recycle_bin_path(target.clone())
+}
+
+pub fn tab_can_back(tab: TabState) -> bool {
+    tab.history.len() > 0 && tab.history_index > 0
+}
+
+pub fn tab_can_forward(tab: TabState) -> bool {
+    tab.history_index + 1 < tab.history.len()
+}
+
+pub fn tab_go_back(mut tab: TabState) -> str {
+    if tab_can_back(tab.clone()) {
+        tab.history_index -= 1
+        let p = tab.history[tab.history_index].clone()
+        tab_navigate(mut tab, p.clone(), false)
+        return p
+    }
+    tab.path.clone()
+}
+
+pub fn tab_go_forward(mut tab: TabState) -> str {
+    if tab_can_forward(tab.clone()) {
+        tab.history_index += 1
+        let p = tab.history[tab.history_index].clone()
+        tab_navigate(mut tab, p.clone(), false)
+        return p
+    }
+    tab.path.clone()
+}

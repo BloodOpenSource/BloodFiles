@@ -1,0 +1,243 @@
+/// Multi-selection model for file views: click, ctrl-click, shift-click,
+/// select all, invert, keyboard navigation and status bar summaries.
+namespace files
+
+pub struct Selection {
+    pub indices: Vec<u64> = Vec.new()
+    pub focused: i64 = -1
+    pub anchor: i64 = -1
+}
+
+pub fn selection_new() -> Selection {
+    Selection {}
+}
+
+pub fn selection_count(s: Selection) -> u64 {
+    s.indices.len()
+}
+
+pub fn selection_is_selected(s: Selection, index: u64) -> bool {
+    for i in s.indices {
+        if i == index { return true }
+    }
+    false
+}
+
+fn normalize(mut s: Selection) -> () {
+    s.indices.sort()
+    let out: Vec<u64> = []
+    for i in 0..s.indices.len() {
+        let v = s.indices[i]
+        if i == 0 || v != s.indices[i - 1] { out.push(v) }
+    }
+    s.indices = out
+}
+
+pub fn selection_clear(mut s: Selection) -> () {
+    s.indices = []
+    s.focused = -1
+    s.anchor = -1
+}
+
+pub fn selection_select_only(mut s: Selection, index: i64) -> () {
+    if index < 0 {
+        selection_clear(mut s)
+        return
+    }
+    s.indices = [index.to_u64()]
+    s.focused = index
+    s.anchor = index
+}
+
+pub fn selection_add(mut s: Selection, index: u64) -> () {
+    if !selection_is_selected(s.clone(), index) { s.indices.push(index) }
+    s.focused = index.to_i64()
+    normalize(mut s)
+}
+
+pub fn selection_remove_index(mut s: Selection, index: u64) -> () {
+    let out: Vec<u64> = []
+    for i in s.indices {
+        if i != index { out.push(i) }
+    }
+    s.indices = out
+    normalize(mut s)
+}
+
+pub fn selection_toggle(mut s: Selection, index: u64) -> () {
+    if selection_is_selected(s.clone(), index) {
+        selection_remove_index(mut s, index)
+        if s.focused == index.to_i64() { s.focused = index.to_i64() }
+    } else {
+        selection_add(mut s, index)
+    }
+    if s.anchor < 0 { s.anchor = index.to_i64() }
+}
+
+pub fn selection_set_range(mut s: Selection, from: u64, to: u64, additive: bool) -> () {
+    let lo = if from <= to { from } else { to }
+    let hi = if from <= to { to } else { from }
+    let out: Vec<u64> = []
+    if additive {
+        for i in s.indices { out.push(i) }
+    }
+    for i in lo..(hi + 1) {
+        if !out.contains(i) { out.push(i) }
+    }
+    s.indices = out
+    s.focused = to.to_i64()
+    normalize(mut s)
+}
+
+pub fn selection_select_all(mut s: Selection, total: u64) -> () {
+    let out: Vec<u64> = []
+    for i in 0..total { out.push(i) }
+    s.indices = out
+    if total > 0 {
+        s.focused = 0
+        s.anchor = 0
+    }
+}
+
+pub fn selection_invert(mut s: Selection, total: u64) -> () {
+    let out: Vec<u64> = []
+    for i in 0..total {
+        if !selection_is_selected(s.clone(), i) { out.push(i) }
+    }
+    s.indices = out
+    normalize(mut s)
+}
+
+fn clamp_index(index: i64, total: u64) -> i64 {
+    if total == 0 { return -1 }
+    let max = total.to_i64() - 1
+    if index < 0 { return 0 }
+    if index > max { return max }
+    index
+}
+
+/// Move focus/selection by `delta` rows. `extend` keeps the anchor and selects a range.
+pub fn selection_move(mut s: Selection, total: u64, delta: i64, extend: bool) -> () {
+    if total == 0 {
+        selection_clear(mut s)
+        return
+    }
+    let current = if s.focused < 0 {
+        if delta < 0 { total.to_i64() - 1 } else { 0 }
+    } else {
+        s.focused
+    }
+    let next = clamp_index(current + delta, total)
+    if extend {
+        let anchor = if s.anchor < 0 { current } else { s.anchor }
+        s.anchor = anchor
+        selection_set_range(mut s, anchor.to_u64(), next.to_u64(), false)
+        s.focused = next
+    } else {
+        selection_select_only(mut s, next)
+    }
+}
+
+/// Ctrl+arrow: move focus without changing the selection.
+pub fn selection_move_focus(mut s: Selection, total: u64, delta: i64) -> () {
+    if total == 0 { return }
+    let current = if s.focused < 0 { 0 } else { s.focused }
+    s.focused = clamp_index(current + delta, total)
+}
+
+pub fn selection_move_to(mut s: Selection, total: u64, index: i64, extend: bool) -> () {
+    if total == 0 { return }
+    let next = clamp_index(index, total)
+    if extend {
+        let anchor = if s.anchor < 0 { next } else { s.anchor }
+        s.anchor = anchor
+        selection_set_range(mut s, anchor.to_u64(), next.to_u64(), false)
+        s.focused = next
+    } else {
+        selection_select_only(mut s, next)
+    }
+}
+
+pub fn selection_page(mut s: Selection, total: u64, page: u64, dir: i64, extend: bool) -> () {
+    let step = if page == 0 { 1 } else { page.to_i64() }
+    selection_move(mut s, total, step * dir, extend)
+}
+
+pub fn selection_prune(mut s: Selection, total: u64) -> () {
+    let out: Vec<u64> = []
+    for i in s.indices {
+        if i < total { out.push(i) }
+    }
+    s.indices = out
+    if s.focused >= total.to_i64() { s.focused = if total > 0 { total.to_i64() - 1 } else { -1 } }
+    if s.anchor >= total.to_i64() { s.anchor = if total > 0 { total.to_i64() - 1 } else { -1 } }
+}
+
+pub fn selection_selected_items(s: Selection, items: Vec<FileItem>) -> Vec<FileItem> {
+    let out: Vec<FileItem> = []
+    for i in s.indices {
+        if i < items.len() { out.push(items[i].clone()) }
+    }
+    out
+}
+
+pub fn selection_paths(s: Selection, items: Vec<FileItem>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in s.indices {
+        if i < items.len() { out.push(items[i].path.clone()) }
+    }
+    out
+}
+
+pub fn selection_total_bytes(s: Selection, items: Vec<FileItem>) -> u64 {
+    let total: u64 = 0
+    for i in s.indices {
+        if i < items.len() {
+            let it = items[i]
+            if !it.is_folder() { total += it.size }
+        }
+    }
+    total
+}
+
+pub fn selection_primary(s: Selection, items: Vec<FileItem>) -> Option<FileItem> {
+    if s.focused >= 0 && s.focused < items.len().to_i64() {
+        return .Some(items[s.focused.to_u64()].clone())
+    }
+    if s.indices.len() > 0 {
+        let i = s.indices[0]
+        if i < items.len() { return .Some(items[i].clone()) }
+    }
+    .None
+}
+
+pub fn selection_focus_index(s: Selection, items: Vec<FileItem>) -> i64 {
+    if s.focused >= 0 && s.focused < items.len().to_i64() { return s.focused }
+    if s.indices.len() > 0 { return s.indices[0].to_i64() }
+    -1
+}
+
+/// Status bar summary ("12 items" / "3 selected | 4.2 MB").
+pub fn selection_status_text(s: Selection, items: Vec<FileItem>, format: StatusBarCountFormat, units: SizeUnit) -> str {
+    let total = items.len()
+    let selected = s.indices.len()
+    if selected == 0 {
+        return "${format_count(total)} items"
+    }
+    if selected == total && format == .Total {
+        let bytes = selection_total_bytes(s.clone(), items)
+        if bytes > 0 { return "${format_count(total)} items | ${short_size(bytes, units)}" }
+        return "${format_count(total)} items"
+    }
+    let bytes = selection_total_bytes(s.clone(), items)
+    if bytes > 0 {
+        return "${format_count(selected)} selected | ${short_size(bytes, units)}"
+    }
+    "${format_count(selected)} selected"
+}
+
+pub fn selection_summary(s: Selection, items: Vec<FileItem>) -> str {
+    let selected = s.indices.len()
+    if selected == 0 { return "".clone() }
+    "${format_count(selected)} of ${format_count(items.len())} selected"
+}

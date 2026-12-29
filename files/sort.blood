@@ -1,0 +1,356 @@
+/// Natural sorting, grouping and view ordering (`NaturalStringComparer`,
+/// `SortAction`, `GroupAction`, `GroupByDateUnit`).
+namespace files
+
+fn is_digit_byte(c: u8) -> bool {
+    c >= 48 && c <= 57
+}
+
+fn lower_byte(c: u8) -> u8 {
+    if c >= 65 && c <= 90 { c + 32 } else { c }
+}
+
+/// Explorer-style natural comparison: "file2" sorts before "file10",
+/// case-insensitive with a deterministic case-sensitive tie-break.
+pub fn natural_compare(a: str, b: str) -> Ordering {
+    let ba = std.bytes.of_str(a)
+    let bb = std.bytes.of_str(b)
+    let i: u64 = 0
+    let j: u64 = 0
+    let na = ba.len()
+    let nb = bb.len()
+    while i < na && j < nb {
+        let ca = ba[i]
+        let cb = bb[j]
+        if is_digit_byte(ca) && is_digit_byte(cb) {
+            // skip leading zeros
+            let ia = i
+            let ib = j
+            while ia < na && ba[ia] == 48 { ia += 1 }
+            while ib < nb && bb[ib] == 48 { ib += 1 }
+            let ea = ia
+            let eb = ib
+            while ea < na && is_digit_byte(ba[ea]) { ea += 1 }
+            while eb < nb && is_digit_byte(bb[eb]) { eb += 1 }
+            let la = ea - ia
+            let lb = eb - ib
+            if la != lb { return if la < lb { .Less } else { .Greater } }
+            for k in 0..la {
+                let da = ba[ia + k]
+                let db = bb[ib + k]
+                if da != db { return if da < db { .Less } else { .Greater } }
+            }
+            // equal numeric value: fewer leading zeros first
+            let zera = ia - i
+            let zerb = ib - j
+            if zera != zerb { return if zera < zerb { .Less } else { .Greater } }
+            i = ea
+            j = eb
+            continue
+        }
+        let la = lower_byte(ca)
+        let lb = lower_byte(cb)
+        if la != lb { return if la < lb { .Less } else { .Greater } }
+        i += 1
+        j += 1
+    }
+    if i < na { return .Greater }
+    if j < nb { return .Less }
+    if a == b { return .Equal }
+    if a < b { .Less } else { .Greater }
+}
+
+pub fn natural_cmp(a: str, b: str) -> i64 {
+    match natural_compare(a, b) {
+        .Less => -1,
+        .Equal => 0,
+        .Greater => 1,
+    }
+}
+
+fn flip(o: Ordering) -> Ordering {
+    match o {
+        .Less => .Greater,
+        .Greater => .Less,
+        .Equal => .Equal,
+    }
+}
+
+fn direction_cmp(cmp: i64, direction: SortDirection) -> Ordering {
+    let v = if direction == .Descending { -cmp } else { cmp }
+    if v < 0 { .Less } else if v > 0 { .Greater } else { .Equal }
+}
+
+fn cmp_i64(a: i64, b: i64) -> i64 {
+    if a < b { -1 } else if a > b { 1 } else { 0 }
+}
+
+fn cmp_u64(a: u64, b: u64) -> i64 {
+    if a < b { -1 } else if a > b { 1 } else { 0 }
+}
+
+fn git_rank(g: GitChange) -> i64 {
+    match g {
+        .Conflicted => 0,
+        .Untracked => 1,
+        .Added => 2,
+        .Modified => 3,
+        .Deleted => 4,
+        .Renamed => 5,
+        .Ignored => 6,
+        .Unmodified => 7,
+    }
+}
+
+
+/// Compare two items under a sort specification (without direction applied to name tie-break).
+pub fn compare_items(a: FileItem, b: FileItem, spec: SortSpec) -> Ordering {
+    let af = a.is_folder()
+    let bf = b.is_folder()
+    if af != bf {
+        if spec.folders_first { return if af { .Less } else { .Greater } }
+        if spec.files_first { return if af { .Greater } else { .Less } }
+    }
+    let primary: i64 = match spec.option {
+        .Name => natural_cmp(a.name, b.name),
+        .DateModified => cmp_i64(a.modified_ms, b.modified_ms),
+        .DateCreated => cmp_i64(a.created_ms, b.created_ms),
+        .Size => cmp_u64(a.size, b.size),
+        .FileType => {
+            let ea = a.extension_lower()
+            let eb = b.extension_lower()
+            let c = natural_cmp(ea, eb)
+            if c != 0 { c } else { natural_cmp(a.name, b.name) }
+        }
+        .SyncStatus => natural_cmp(a.sync_status, b.sync_status),
+        .FileTag => {
+            let ta = a.tags.len() > 0
+            let tb = b.tags.len() > 0
+            if ta != tb { if ta { -1 } else { 1 } }
+            else { natural_cmp(a.name, b.name) }
+        }
+        .OriginalFolder => natural_cmp(a.original_path, b.original_path),
+        .DateDeleted => cmp_i64(a.deleted_ms, b.deleted_ms),
+        .Path => natural_cmp(a.path, b.path),
+        .Property => natural_cmp(a.name, b.name),
+    }
+    let directed = direction_cmp(primary, spec.direction)
+    if directed != .Equal { return directed }
+    // deterministic tie-break: name ascending, then path
+    let tie = natural_compare(a.name, b.name)
+    if tie != .Equal { return tie }
+    natural_compare(a.path, b.path)
+}
+
+pub fn sort_items(items: Vec<FileItem>, spec: SortSpec) -> Vec<FileItem> {
+    let out = items.clone()
+    out.sort_by { a, b => compare_items(a, b, spec) }
+    out
+}
+
+/// Sort an index list by the items' current order.
+pub fn sort_indices(items: Vec<FileItem>, spec: SortSpec) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for i in 0..items.len() { order.push(i) }
+    let copy = items.clone()
+    order.sort_by { a, b => compare_items(copy[a], copy[b], spec) }
+    order
+}
+
+fn tag_name_for(uid: str, tags: Vec<Tag>) -> str {
+    for t in tags {
+        if t.uid == uid { return t.name.clone() }
+    }
+    uid.clone()
+}
+
+fn size_bucket_label(size: u64) -> str {
+    if size == 0 { return "Empty" }
+    if size < 1024 { return "Tiny (0 - 1 KB)" }
+    if size < 1024 * 1024 { return "Small (1 KB - 1 MB)" }
+    if size < 100 * 1024 * 1024 { return "Medium (1 MB - 100 MB)" }
+    if size < 1024 * 1024 * 1024 { return "Large (100 MB - 1 GB)" }
+    "Huge (over 1 GB)"
+}
+
+fn size_bucket_key(size: u64) -> u64 {
+    if size == 0 { 0 }
+    else if size < 1024 { 1 }
+    else if size < 1024 * 1024 { 2 }
+    else if size < 100 * 1024 * 1024 { 3 }
+    else if size < 1024 * 1024 * 1024 { 4 }
+    else { 5 }
+}
+
+fn group_key_label(item: FileItem, spec: SortSpec, now_ms: i64, offset_secs: i64, tags: Vec<Tag>) -> (str, str) {
+    match spec.group {
+        .None => ("".clone(), "".clone()),
+        .Name => {
+            let n = ascii_upper(item.name)
+            if n.len() == 0 { return ("#".clone(), "#".clone()) }
+            let first = n.byte(0)
+            if first >= 65 && first <= 90 {
+                let ch = n[0..1].clone()
+                (ch.clone(), ch)
+            } else {
+                ("#".clone(), "#".clone())
+            }
+        }
+        .DateModified => {
+            let key = date_group_key(item.modified_ms, spec.group_by_date, now_ms, offset_secs)
+            let label = group_date_label(item.modified_ms, spec.group_by_date, now_ms, offset_secs)
+            (key, label)
+        }
+        .DateCreated => {
+            let key = date_group_key(item.created_ms, spec.group_by_date, now_ms, offset_secs)
+            let label = group_date_label(item.created_ms, spec.group_by_date, now_ms, offset_secs)
+            (key, label)
+        }
+        .DateDeleted => {
+            let key = date_group_key(item.deleted_ms, spec.group_by_date, now_ms, offset_secs)
+            let label = group_date_label(item.deleted_ms, spec.group_by_date, now_ms, offset_secs)
+            (key, label)
+        }
+        .Size => {
+            let label = size_bucket_label(item.size)
+            let key = "000000${size_bucket_key(item.size)}"
+            (key, label)
+        }
+        .FileType => {
+            if item.is_folder() { return ("000_folder".clone(), "Folders".clone()) }
+            let ext = item.extension_lower()
+            if ext.len() == 0 { return ("001_files".clone(), "Files".clone()) }
+            let label = label_upper_first(ext[1..ext.len()].clone())
+            let key = "100_${ext}"
+            (key, label)
+        }
+        .FileTag => {
+            if item.tags.len() == 0 { return ("~".clone(), "Untagged".clone()) }
+            let name = tag_name_for(item.tags[0], tags)
+            (ascii_lower(name.clone()), name)
+        }
+        .OriginalFolder => {
+            let p = if item.original_path.len() > 0 { item.original_path.clone() } else { "~" }
+            (ascii_lower(p.clone()), p)
+        }
+        .FolderPath => {
+            let parent = parent_path(item.path) ?? "~"
+            (ascii_lower(parent.clone()), parent)
+        }
+        .SyncStatus => {
+            let label = if item.sync_status.len() > 0 { item.sync_status.clone() } else { "Local".clone() }
+            (ascii_lower(label.clone()), label)
+        }
+        .Property => ("".clone(), "".clone()),
+    }
+}
+
+fn date_group_key(ms: i64, unit: GroupByDateUnit, now_ms: i64, offset_secs: i64) -> str {
+    let day = days_from_ms(ms, offset_secs)
+    let today = days_from_ms(now_ms, offset_secs)
+    let dt = civil_from_ms(ms, offset_secs)
+    if unit == .Day {
+        if day == today { return "0000-00-00" }
+        if day == today - 1 { return "0000-00-01" }
+        let out = ""
+        push_date_key(mut out, dt.year, dt.month, dt.day)
+        return out
+    }
+    let now_dt = civil_from_ms(now_ms, offset_secs)
+    if unit == .Month {
+        if dt.year == now_dt.year && dt.month == now_dt.month { return "0000-00" }
+        let prev_month = if now_dt.month == 1 { 12u8 } else { now_dt.month - 1 }
+        let prev_year = if now_dt.month == 1 { now_dt.year - 1 } else { now_dt.year }
+        if dt.year == prev_year && dt.month == prev_month { return "0000-01" }
+        return month_key(dt.year, dt.month)
+    }
+    if dt.year == now_dt.year { return "0000" }
+    if dt.year == now_dt.year - 1 { return "0001" }
+    year_key(dt.year)
+}
+
+fn push_2d(mut out: str, n: u64) {
+    if n < 10 { out.push("0") }
+    std.text.push_u64(mut out, n)
+}
+
+fn push_4d(mut out: str, n: i64) {
+    let v = if n < 0 { -n } else { n }
+    if n < 0 { out.push("-") }
+    if v < 1000 { out.push("0") }
+    if v < 100 { out.push("0") }
+    if v < 10 { out.push("0") }
+    std.text.push_u64(mut out, v.to_u64())
+}
+
+fn push_date_key(mut out: str, year: i32, month: u8, day: u8) {
+    push_4d(mut out, year.to_i64())
+    out.push("-")
+    push_2d(mut out, month.to_u64())
+    out.push("-")
+    push_2d(mut out, day.to_u64())
+}
+
+fn month_key(year: i32, month: u8) -> str {
+    let out = ""
+    push_4d(mut out, year.to_i64())
+    out.push("-")
+    push_2d(mut out, month.to_u64())
+    out
+}
+
+fn year_key(year: i32) -> str {
+    let out = ""
+    push_4d(mut out, year.to_i64())
+    out
+}
+
+fn group_order_cmp(a: str, b: str, direction: SortDirection) -> Ordering {
+    let c = natural_compare(a, b)
+    if direction == .Descending { flip(c) } else { c }
+}
+
+/// Group sorted items according to `SortSpec.group`.
+pub fn group_items(items: Vec<FileItem>, spec: SortSpec, now_ms: i64, offset_secs: i64, tags: Vec<Tag>) -> Vec<ItemGroup> {
+    if spec.group == .None {
+        let groups: Vec<ItemGroup> = []
+        if items.len() > 0 {
+            groups.push(ItemGroup { label: "".clone(), key: "".clone(), items: items.clone() })
+        }
+        return groups
+    }
+    let keys: Vec<str> = []
+    let labels: Vec<str> = []
+    let buckets: Vec<Vec<FileItem>> = []
+    for it in items {
+        let (key, label) = group_key_label(it, spec, now_ms, offset_secs, tags)
+        let found: i64 = -1
+        for k in 0..keys.len() {
+            if keys[k] == key { found = k.to_i64(); break }
+        }
+        if found >= 0 {
+            buckets[found.to_u64()].push(it.clone())
+        } else {
+            keys.push(key)
+            labels.push(label)
+            let b: Vec<FileItem> = [it.clone()]
+            buckets.push(b)
+        }
+    }
+    let order: Vec<u64> = []
+    for i in 0..keys.len() { order.push(i) }
+    let keys_copy = keys.clone()
+    order.sort_by { a, b => group_order_cmp(keys_copy[a], keys_copy[b], spec.group_direction) }
+    let out: Vec<ItemGroup> = []
+    for idx in order {
+        out.push(ItemGroup { label: labels[idx].clone(), key: keys[idx].clone(), items: buckets[idx].clone() })
+    }
+    out
+}
+
+pub fn find_item_index(items: Vec<FileItem>, path: str) -> i64 {
+    for i in 0..items.len() {
+        if path_equals(items[i].path, path) { return i.to_i64() }
+    }
+    -1
+}

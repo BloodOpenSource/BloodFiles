@@ -1,0 +1,474 @@
+/// Office/ODF/RTF text previews: OOXML (docx/xlsx/pptx) and OpenDocument
+/// (odt/ods/odp) are ZIP+XML containers read with pkg/zip; RTF is stripped of
+/// control words. Output is plain text lines for the Preview pane.
+namespace files
+
+pub struct OfficeTextResult {
+    pub ok: bool = false
+    pub format: str = ""
+    pub lines: Vec<str> = Vec.new()
+    pub text: str = ""
+    pub message: str = ""
+}
+
+pub fn is_office_document_name(name: str) -> bool {
+    let ext = extension_lower(name)
+    ext == ".docx" || ext == ".xlsx" || ext == ".pptx"
+        || ext == ".odt" || ext == ".ods" || ext == ".odp"
+}
+
+fn office_append_line(mut lines: Vec<str>, mut current: Vec<u8>, max_lines: u64) {
+    if current.len() == 0 { return }
+    if lines.len() >= max_lines { current.clear(); return }
+    let raw = std.text.from_utf8_lossy(current)
+    let trimmed = std.text.trim(raw)
+    if trimmed.len() > 0 { lines.push(trimmed) }
+    current.clear()
+}
+
+fn office_flush(mut lines: Vec<str>, mut current: Vec<u8>, max_lines: u64) {
+    office_append_line(mut lines, mut current, max_lines)
+}
+
+fn office_tag_local(tag: [u8], name: str) -> bool {
+    let start = 0u64
+    let i = 0u64
+    while i < tag.len() {
+        if tag[i] == 58 { start = i + 1 }
+        i += 1
+    }
+    let nb = std.bytes.of_str(name)
+    let nl = nb.len()
+    if tag.len() - start != nl { return false }
+    for j in 0..nl {
+        if tag[start + j] != nb[j] { return false }
+    }
+    true
+}
+
+fn office_decode_entities(mut out: Vec<u8>, raw: [u8], max_chars: u64, mut chars: u64) -> u64 {
+    let i = 0u64
+    while i < raw.len() && chars < max_chars {
+        if raw[i] == 38 && i + 1 < raw.len() {
+            let semi = pdf_find(raw, i + 1, [59u8])
+            if semi is .Some(_) {
+                let end = semi ?? (i + 1)
+                if end - i <= 12 {
+                    let ent = raw[i + 1..end].to_vec()
+                    if ent.len() == 3 && ent[0] == 97 && ent[1] == 109 && ent[2] == 112 {
+                        out.push_byte(38u8)
+                        chars += 1
+                        i = end + 1
+                        continue
+                    }
+                    if ent.len() == 2 && ent[0] == 108 && ent[1] == 116 {
+                        out.push_byte(60u8)
+                        chars += 1
+                        i = end + 1
+                        continue
+                    }
+                    if ent.len() == 2 && ent[0] == 103 && ent[1] == 116 {
+                        out.push_byte(62u8)
+                        chars += 1
+                        i = end + 1
+                        continue
+                    }
+                    if ent.len() == 4 && ent[0] == 113 && ent[1] == 117 && ent[2] == 111 && ent[3] == 116 {
+                        out.push_byte(34u8)
+                        chars += 1
+                        i = end + 1
+                        continue
+                    }
+                    if ent.len() == 4 && ent[0] == 97 && ent[1] == 112 && ent[2] == 111 && ent[3] == 115 {
+                        out.push_byte(39u8)
+                        chars += 1
+                        i = end + 1
+                        continue
+                    }
+                    if ent.len() >= 2 && ent[0] == 35 {
+                        let hex = ent.len() >= 3 && (ent[1] == 120 || ent[1] == 88)
+                        let body = if hex { std.text.from_utf8_lossy(ent[2..ent.len()].to_vec()) } else { std.text.from_utf8_lossy(ent[1..ent.len()].to_vec()) }
+                        let cp = if hex { std.text.parse_u64("0x${body}") catch { _ => 999999u64 } } else { std.text.parse_u64(body) catch { _ => 999999u64 } }
+                        if cp <= 0x10FFFF {
+                            pdf_append_utf8(mut out, cp.to_u32())
+                            chars += 1
+                            i = end + 1
+                            continue
+                        }
+                    }
+                }
+            }
+        }
+        let b = raw[i]
+        out.push_byte(b)
+        chars += 1
+        i += 1
+    }
+    chars
+}
+
+/// Strip XML tags and entities into plain text lines. Paragraph/heading/row
+/// closing tags break lines; cells become tab-separated; br breaks; tab appends.
+fn xml_text_lines(xml: [u8], max_lines: u64, max_chars: u64) -> Vec<str> {
+    let lines: Vec<str> = Vec.new()
+    let current: Vec<u8> = Vec.new()
+    let chars = 0u64
+    let i = 0u64
+    while i < xml.len() && lines.len() < max_lines && chars < max_chars {
+        let b = xml[i]
+        if b == 60 {
+            let close = pdf_find(xml, i + 1, [62u8])
+            let end = match close { .Some(v) => v, .None => break }
+            let tag = xml[i + 1..end].to_vec()
+            if tag.len() > 0 && tag[0] == 47 {
+                let name = tag[1..tag.len()].to_vec()
+                if office_tag_local(name.view_of(), "p".clone()) || office_tag_local(name.view_of(), "h".clone())
+                    || office_tag_local(name.view_of(), "row".clone()) || office_tag_local(name.view_of(), "tr".clone())
+                    || office_tag_local(name.view_of(), "table-row".clone()) {
+                    office_flush(mut lines, mut current, max_lines)
+                } else if office_tag_local(name.view_of(), "table-cell".clone()) || office_tag_local(name.view_of(), "tc".clone()) {
+                    if current.len() > 0 { current.push_byte(9u8) }
+                }
+            } else {
+                let name = tag.clone()
+                if office_tag_local(name.view_of(), "br".clone()) || (tag.len() >= 3 && tag[0] == 119 && tag[1] == 58 && tag[2] == 98 && tag.len() >= 4 && tag[3] == 114)
+                    || (tag.len() >= 3 && tag[0] == 97 && tag[1] == 58 && tag[2] == 98 && tag.len() >= 4 && tag[3] == 114) {
+                    office_flush(mut lines, mut current, max_lines)
+                } else if office_tag_local(name.view_of(), "tab".clone()) {
+                    if current.len() > 0 { current.push_byte(9u8) }
+                }
+            }
+            i = end + 1
+        } else {
+            let start = i
+            while i < xml.len() && xml[i] != 60 { i += 1 }
+            let raw = xml[start..i].to_vec()
+            chars = office_decode_entities(mut current, raw.view_of(), max_chars, mut chars)
+        }
+    }
+    office_flush(mut lines, mut current, max_lines)
+    lines
+}
+
+fn office_strip_tags_text(xml: [u8], max_chars: u64) -> str {
+    let out: Vec<u8> = Vec.new()
+    let chars = 0u64
+    let i = 0u64
+    while i < xml.len() && chars < max_chars {
+        if xml[i] == 60 {
+            let close = pdf_find(xml, i + 1, [62u8])
+            i = match close { .Some(v) => v + 1, .None => xml.len() }
+        } else {
+            let start = i
+            while i < xml.len() && xml[i] != 60 { i += 1 }
+            let raw = xml[start..i].to_vec()
+            chars = office_decode_entities(mut out, raw.view_of(), max_chars, mut chars)
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+fn office_find_tag(xml: [u8], start: u64, name: str) -> Option<(u64, u64)> {
+    // Returns (content_start, close_tag_start) for the first `<name...>...</name>` or self-closing tag.
+    let nb = std.bytes.of_str(name)
+    let pos = start
+    while pos < xml.len() {
+        let lt = pdf_find(xml, pos, [60u8])
+        let at = match lt { .Some(v) => v, .None => return .None }
+        let gt = pdf_find(xml, at + 1, [62u8])
+        let end = match gt { .Some(v) => v, .None => return .None }
+        let tag = xml[at + 1..end].to_vec()
+        if tag.len() >= nb.len() && tag[0] != 47 {
+            let prefix_ok = true
+            for j in 0..nb.len() {
+                if tag[j] != nb[j] { prefix_ok = false; break }
+            }
+            if prefix_ok && (tag.len() == nb.len() || pdf_is_space(tag[nb.len()]) || tag[nb.len()] == 47) {
+                if tag[tag.len() - 1] == 47 { return .Some((at, at)) }
+                let close_needle = std.bytes.of_str("</${name}")
+                let close = pdf_find(xml, end + 1, close_needle.view_of())
+                match close {
+                    .Some(c) => return .Some((end + 1, c)),
+                    .None => return .None,
+                }
+            }
+        }
+        pos = end + 1
+    }
+    .None
+}
+
+fn office_tag_attr(tag: [u8], name: str) -> Option<str> {
+    let needle = "${name}="
+    let pos = pdf_find_str(tag, 0, needle)
+    let at = match pos { .Some(v) => v, .None => return .None }
+    let mut_i = at + needle.len()
+    if mut_i >= tag.len() { return .None }
+    let quote = tag[mut_i]
+    if quote != 34 && quote != 39 { return .None }
+    mut_i += 1
+    let start = mut_i
+    while mut_i < tag.len() && tag[mut_i] != quote { mut_i += 1 }
+    .Some(std.text.from_utf8_lossy(tag[start..mut_i].to_vec()))
+}
+
+fn office_collect_si(xml: [u8]) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let pos = 0u64
+    while pos < xml.len() {
+        let (cs, ce) = match office_find_tag(xml, pos, "si") {
+            .Some(v) => v,
+            .None => break,
+        }
+        if cs == ce { pos = cs + 1; continue }
+        let block = xml[cs..ce].to_vec()
+        let text = office_strip_tags_text(block.view_of(), 4096)
+        out.push(text)
+        pos = ce + 4
+    }
+    out
+}
+
+fn office_xlsx_sheet(xml: [u8], shared: Vec<str>, max_lines: u64, max_chars: u64, mut lines: Vec<str>, mut chars: u64) {
+    let pos = 0u64
+    while pos < xml.len() && lines.len() < max_lines && chars < max_chars {
+        let (rs, re) = match office_find_tag(xml, pos, "row") {
+            .Some(v) => v,
+            .None => break,
+        }
+        if rs == re { pos = rs + 1; continue }
+        let row = xml[rs..re].to_vec()
+        let row_out: Vec<u8> = Vec.new()
+        let cp = 0u64
+        while cp < row.len() && lines.len() < max_lines && chars < max_chars {
+            let at = match pdf_find_str(row.view_of(), cp, "<c") {
+                .Some(v) => v,
+                .None => break,
+            }
+            let after_name = at + 2
+            if after_name >= row.len() { break }
+            let next_ch = row[after_name]
+            if !(next_ch == 32 || next_ch == 9 || next_ch == 10 || next_ch == 13 || next_ch == 62 || next_ch == 47) {
+                cp = at + 2
+                continue
+            }
+            let gt = match pdf_find(row.view_of(), after_name, [62u8]) { .Some(v) => v, .None => break }
+            let tag = row[at + 1..gt].to_vec()
+            let self_closing = tag.len() > 0 && tag[tag.len() - 1] == 47
+            let close = if self_closing { gt + 1 } else {
+                match pdf_find_str(row.view_of(), gt + 1, "</c") { .Some(v) => v, .None => break }
+            }
+            let ctype = office_tag_attr(tag.view_of(), "t") ?? "".clone()
+            let content = row[gt + 1..close].to_vec()
+            let mut_val = "".clone()
+            if ctype == "inlineStr" {
+                let (ts, te) = match office_find_tag(content.view_of(), 0, "t") { .Some(v) => v, .None => (0u64, 0u64) }
+                if ts != te {
+                    mut_val = office_strip_tags_text(content[ts..te].to_vec().view_of(), 4096)
+                }
+            } else {
+                let (vs, ve) = match office_find_tag(content.view_of(), 0, "v") { .Some(v) => v, .None => (0u64, 0u64) }
+                if vs != ve {
+                    let raw = office_strip_tags_text(content[vs..ve].to_vec().view_of(), 4096)
+                    if ctype == "s" {
+                        let idx = std.text.parse_u64(raw) catch { _ => 999999u64 }
+                        if idx < shared.len() { mut_val = shared[idx].clone() }
+                    } else if ctype == "b" {
+                        mut_val = if raw == "1" { "TRUE".clone() } else { "FALSE".clone() }
+                    } else {
+                        mut_val = raw
+                    }
+                }
+            }
+            if mut_val.len() > 0 {
+                if row_out.len() > 0 { row_out.push_byte(9u8) }
+                row_out.push_bytes(std.bytes.of_str(mut_val).view_of())
+            }
+            cp = if self_closing { gt + 1 } else { close + 4 }
+        }
+        if row_out.len() > 0 {
+            let raw = std.text.from_utf8_lossy(row_out)
+            let trimmed = std.text.trim(raw)
+            if trimmed.len() > 0 && lines.len() < max_lines {
+                chars += trimmed.len()
+                lines.push(trimmed)
+            }
+        }
+        pos = re + 6
+    }
+}
+
+pub fn extract_office_text(bytes: [u8], max_lines: u64, max_chars: u64) -> OfficeTextResult {
+    let res = OfficeTextResult {}
+    let archive = zip.Archive.from_bytes(bytes) catch { _ => {
+        res.message = "Not a valid Office/OpenDocument archive".clone()
+        return res
+    } }
+    let entries = archive.entries()
+    let mut_lines: Vec<str> = Vec.new()
+    let chars = 0u64
+    let docx = archive.find("word/document.xml")
+    if docx is .Some(_) {
+        res.ok = true
+        res.format = "DOCX".clone()
+        let idx = docx ?? 0u64
+        let data = archive.bytes_at(idx, zip.Options.default()) catch { _ => Vec.new() }
+        let lines = xml_text_lines(data.view_of(), max_lines, max_chars)
+        for l in move lines { mut_lines.push(l) }
+        res.lines = mut_lines.clone()
+        res.text = std.text.join(mut_lines, "\n")
+        if res.lines.len() == 0 { res.message = "No extractable text found in document".clone() }
+        return res
+    }
+    let xlsx = archive.find("xl/workbook.xml")
+    if xlsx is .Some(_) {
+        res.ok = true
+        res.format = "XLSX".clone()
+        let shared: Vec<str> = match archive.find("xl/sharedStrings.xml") {
+            .Some(si) => {
+                let data = archive.bytes_at(si, zip.Options.default()) catch { _ => Vec.new() }
+                office_collect_si(data.view_of())
+            },
+            .None => Vec.new(),
+        }
+        for i in 0..entries.len() {
+            let p = entries[i].path.clone()
+            if p.starts_with("xl/worksheets/sheet") && p.ends_with(".xml") && mut_lines.len() < max_lines {
+                let data = archive.bytes_at(i, zip.Options.default()) catch { _ => Vec.new() }
+                office_xlsx_sheet(data.view_of(), shared.clone(), max_lines, max_chars, mut mut_lines, mut chars)
+            }
+        }
+        res.lines = mut_lines.clone()
+        res.text = std.text.join(mut_lines, "\n")
+        if res.lines.len() == 0 { res.message = "No extractable text found in workbook".clone() }
+        return res
+    }
+    let mut_slide = 0u64
+    for i in 0..entries.len() {
+        let p = entries[i].path.clone()
+        if p.starts_with("ppt/slides/slide") && p.ends_with(".xml") && mut_lines.len() < max_lines {
+            mut_slide += 1
+            let data = archive.bytes_at(i, zip.Options.default()) catch { _ => Vec.new() }
+            let lines = xml_text_lines(data.view_of(), max_lines, max_chars)
+            if lines.len() > 0 {
+                res.ok = true
+                res.format = "PPTX".clone()
+                if res.lines.len() > 0 { mut_lines.push("".clone()) }
+                mut_lines.push("Slide ${mut_slide}".clone())
+                for l in move lines { mut_lines.push(l) }
+            }
+        }
+    }
+    if res.ok {
+        res.lines = mut_lines.clone()
+        res.text = std.text.join(mut_lines, "\n")
+        return res
+    }
+    let odt = archive.find("content.xml")
+    if odt is .Some(_) {
+        res.ok = true
+        res.format = "OpenDocument".clone()
+        let idx = odt ?? 0u64
+        let data = archive.bytes_at(idx, zip.Options.default()) catch { _ => Vec.new() }
+        let lines = xml_text_lines(data.view_of(), max_lines, max_chars)
+        for l in move lines { mut_lines.push(l) }
+        res.lines = mut_lines.clone()
+        res.text = std.text.join(mut_lines, "\n")
+        if res.lines.len() == 0 { res.message = "No extractable text found in document".clone() }
+        return res
+    }
+    res.message = "Unsupported Office document format".clone()
+    res
+}
+
+// ---------------------------------------------------------------------------
+// RTF
+// ---------------------------------------------------------------------------
+
+pub fn extract_rtf_text(bytes: [u8], max_lines: u64, max_chars: u64) -> OfficeTextResult {
+    let res = OfficeTextResult {}
+    let mut_i = 0u64
+    while mut_i < bytes.len() && pdf_is_space(bytes[mut_i]) { mut_i += 1 }
+    if mut_i + 5 > bytes.len() || bytes[mut_i] != 123 || bytes[mut_i + 1] != 92 {
+        res.message = "Not an RTF document".clone()
+        return res
+    }
+    res.ok = true
+    res.format = "RTF".clone()
+    let lines: Vec<str> = Vec.new()
+    let current: Vec<u8> = Vec.new()
+    let chars = 0u64
+    let skip_depth = 0u64
+    let depth = 0u64
+    let i = 0u64
+    while i < bytes.len() && lines.len() < max_lines && chars < max_chars {
+        let b = bytes[i]
+        if b == 123 { // '{'
+            depth += 1
+            i += 1
+            if i + 1 < bytes.len() && bytes[i] == 92 && (bytes[i + 1] == 42 || bytes[i + 1] == 102 || bytes[i + 1] == 99 || bytes[i + 1] == 115) {
+                if skip_depth == 0 { skip_depth = depth }
+            }
+        } else if b == 125 { // '}'
+            if skip_depth == depth { skip_depth = 0 }
+            if depth > 0 { depth -= 1 }
+            i += 1
+        } else if b == 92 && i + 1 < bytes.len() {
+            let n = bytes[i + 1]
+            if n == 92 || n == 123 || n == 125 {
+                if skip_depth == 0 && chars < max_chars { current.push_byte(n); chars += 1 }
+                i += 2
+            } else if n == 39 && i + 3 < bytes.len() {
+                let hi = pdf_hex_val(bytes[i + 2])
+                let lo = pdf_hex_val(bytes[i + 3])
+                if skip_depth == 0 && hi >= 0 && lo >= 0 && chars < max_chars {
+                    let v = (hi * 16 + lo).to_u8()
+                    if v < 128 { current.push_byte(v) } else { pdf_append_utf8(mut current, v.to_u32()) }
+                    chars += 1
+                }
+                i += 4
+            } else if n == 126 {
+                if skip_depth == 0 { current.push_byte(32u8) }
+                i += 2
+            } else if (n >= 97 && n <= 122) || (n >= 65 && n <= 90) {
+                let start = i + 1
+                let j = start
+                while j < bytes.len() && ((bytes[j] >= 97 && bytes[j] <= 122) || (bytes[j] >= 65 && bytes[j] <= 90)) { j += 1 }
+                let word = std.text.from_utf8_lossy(bytes[start..j].to_vec())
+                let mut_k = j
+                if mut_k < bytes.len() && bytes[mut_k] == 45 { mut_k += 1 }
+                let num_start = mut_k
+                while mut_k < bytes.len() && bytes[mut_k] >= 48 && bytes[mut_k] <= 57 { mut_k += 1 }
+                let param = std.text.parse_i64(std.text.from_utf8_lossy(bytes[num_start..mut_k].to_vec())) catch { _ => 0i64 }
+                if skip_depth == 0 {
+                    if word == "par" || word == "line" || word == "sect" || word == "page" {
+                        office_flush(mut lines, mut current, max_lines)
+                    } else if word == "tab" {
+                        if current.len() > 0 { current.push_byte(9u8) }
+                    } else if word == "u" {
+                        let cp = if param < 0 { param + 65536 } else { param }
+                        if chars < max_chars {
+                            pdf_append_utf8(mut current, cp.to_u32())
+                            chars += 1
+                        }
+                    }
+                }
+                if mut_k < bytes.len() && bytes[mut_k] == 32 { mut_k += 1 }
+                i = mut_k
+            } else {
+                i += 2
+            }
+        } else if b == 10 || b == 13 {
+            if skip_depth == 0 && chars < max_chars { current.push_byte(b); chars += 1 }
+            i += 1
+        } else {
+            if skip_depth == 0 && chars < max_chars { current.push_byte(b); chars += 1 }
+            i += 1
+        }
+    }
+    office_flush(mut lines, mut current, max_lines)
+    res.lines = lines.clone()
+    res.text = std.text.join(lines, "\n")
+    if res.lines.len() == 0 { res.message = "No extractable text found in RTF".clone() }
+    res
+}

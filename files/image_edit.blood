@@ -1,0 +1,350 @@
+/// Image editing for the Rotate actions and the `image` CLI: decodes through
+/// pkg/image to RGBA8, transforms pixels in Blood and encodes PNG/BMP output.
+namespace files
+
+@derive(Copy, Eq, Show)
+pub enum ImageTransform {
+    RotateLeft
+    RotateRight
+    Rotate180
+    FlipHorizontal
+    FlipVertical
+}
+
+@derive(Copy, Eq, Show)
+pub enum ResizeFilter {
+    Nearest
+    Bilinear
+}
+
+pub struct ImageRgba {
+    pub w: u32 = 0
+    pub h: u32 = 0
+    pub pixels: Vec<u8> = Vec.new()
+}
+
+pub fn image_is_editable_name(name: str) -> bool {
+    let ext = extension_lower(name)
+    ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".gif" || ext == ".bmp"
+        || ext == ".webp" || ext == ".tif" || ext == ".tiff" || ext == ".qoi" || ext == ".ppm"
+        || ext == ".tga"
+}
+
+pub fn image_output_format(name: str) -> str {
+    let ext = extension_lower(name)
+    if ext == ".png" { return "png".clone() }
+    if ext == ".bmp" { return "bmp".clone() }
+    "".clone()
+}
+
+/// Probe image dimensions without decoding the raster.
+pub fn probe_image_size(bytes: [u8], max_pixels: u64) -> Option<(u32, u32)> {
+    let rec: Vec<u8> = Vec.filled<u8>(16, 0)
+    if image.abi.c_probe(bytes, max_pixels.to_u32(), mut rec) != 0 { return .None }
+    let w = std.bytes.load_u32_le(rec.view_of(), 0)
+    let h = std.bytes.load_u32_le(rec.view_of(), 4)
+    if w == 0 || h == 0 || w.to_u64() * h.to_u64() > max_pixels { return .None }
+    .Some((w, h))
+}
+
+/// Decode an image file into tightly packed RGBA8 pixels (bounded by `max_pixels`).
+pub fn decode_image_rgba(bytes: [u8], max_pixels: u64) -> Option<ImageRgba> {
+    let rec: Vec<u8> = Vec.filled<u8>(16, 0)
+    if image.abi.c_probe(bytes, max_pixels.to_u32(), mut rec) != 0 { return .None }
+    let w = std.bytes.load_u32_le(rec.view_of(), 0)
+    let h = std.bytes.load_u32_le(rec.view_of(), 4)
+    if w == 0 || h == 0 { return .None }
+    if w.to_u64() * h.to_u64() > max_pixels { return .None }
+    let out: Vec<u8> = Vec.new()
+    let _ = image.decode_into(bytes, image.Caps { max_pixels }, mut out) catch { _ => return .None }
+    if out.len() != w.to_u64() * h.to_u64() * 4 { return .None }
+    .Some(ImageRgba { w, h, pixels: move out })
+}
+
+fn copy_pixel(mut dst: Vec<u8>, di: u64, src: [u8], si: u64) {
+    dst[di] = src[si]
+    dst[di + 1] = src[si + 1]
+    dst[di + 2] = src[si + 2]
+    dst[di + 3] = src[si + 3]
+}
+
+pub fn transform_rgba(src: ImageRgba, transform: ImageTransform) -> ImageRgba {
+    let w = src.w
+    let h = src.h
+    let (out_w, out_h): (u32, u32) = match transform {
+        .RotateLeft | .RotateRight => (h, w),
+        .Rotate180 | .FlipHorizontal | .FlipVertical => (w, h),
+    }
+    let total = out_w.to_u64() * out_h.to_u64() * 4
+    let dst: Vec<u8> = Vec.filled<u8>(total, 0)
+    let sp = src.pixels.view_of()
+    for y in 0u64..h.to_u64() {
+        for x in 0u64..w.to_u64() {
+            let (dx, dy): (u64, u64) = match transform {
+                .RotateLeft => (y, w.to_u64() - 1 - x),
+                .RotateRight => (h.to_u64() - 1 - y, x),
+                .Rotate180 => (w.to_u64() - 1 - x, h.to_u64() - 1 - y),
+                .FlipHorizontal => (w.to_u64() - 1 - x, y),
+                .FlipVertical => (x, h.to_u64() - 1 - y),
+            }
+            let si = (y * w.to_u64() + x) * 4
+            let di = (dy * out_w.to_u64() + dx) * 4
+            copy_pixel(mut dst, di, sp, si)
+        }
+    }
+    ImageRgba { w: out_w, h: out_h, pixels: move dst }
+}
+
+pub fn crop_rgba(src: ImageRgba, x: i64, y: i64, cw: u64, ch: u64) -> Option<ImageRgba> {
+    if x < 0 || y < 0 || cw == 0 || ch == 0 { return .None }
+    let sx = x.to_u64()
+    let sy = y.to_u64()
+    if sx + cw > src.w.to_u64() || sy + ch > src.h.to_u64() { return .None }
+    let dst: Vec<u8> = Vec.filled<u8>(cw * ch * 4, 0)
+    let sp = src.pixels.view_of()
+    for row in 0u64..ch {
+        let si = ((sy + row) * src.w.to_u64() + sx) * 4
+        let di = row * cw * 4
+        dst.copy_from_slice(di, sp, si, cw * 4)
+    }
+    .Some(ImageRgba { w: cw.to_u32(), h: ch.to_u32(), pixels: move dst })
+}
+
+fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
+    let v = a.to_f32() + (b.to_f32() - a.to_f32()) * t
+    if v <= 0.0 { return 0u8 }
+    if v >= 255.0 { return 255u8 }
+    (v + 0.5).to_u8()
+}
+
+pub fn resize_rgba(src: ImageRgba, out_w: u32, out_h: u32, filter: ResizeFilter) -> Option<ImageRgba> {
+    if out_w == 0 || out_h == 0 || src.w == 0 || src.h == 0 { return .None }
+    if out_w.to_u64() * out_h.to_u64() > 100_000_000 { return .None }
+    if filter == .Nearest {
+        let dst: Vec<u8> = Vec.filled<u8>(out_w.to_u64() * out_h.to_u64() * 4, 0)
+        let sp = src.pixels.view_of()
+        for y in 0u64..out_h.to_u64() {
+            let sy_raw = (y * src.h.to_u64()) / out_h.to_u64()
+            let sy = if sy_raw >= src.h.to_u64() { src.h.to_u64() - 1 } else { sy_raw }
+            for x in 0u64..out_w.to_u64() {
+                let sx_raw = (x * src.w.to_u64()) / out_w.to_u64()
+                let sx = if sx_raw >= src.w.to_u64() { src.w.to_u64() - 1 } else { sx_raw }
+                let si = (sy * src.w.to_u64() + sx) * 4
+                let di = (y * out_w.to_u64() + x) * 4
+                copy_pixel(mut dst, di, sp, si)
+            }
+        }
+        return .Some(ImageRgba { w: out_w, h: out_h, pixels: move dst })
+    }
+    let dst: Vec<u8> = Vec.filled<u8>(out_w.to_u64() * out_h.to_u64() * 4, 0)
+    let sp = src.pixels.view_of()
+    let sw = src.w.to_f32()
+    let sh = src.h.to_f32()
+    let ow = out_w.to_f32()
+    let oh = out_h.to_f32()
+    for y in 0u64..out_h.to_u64() {
+        let fy = ((y.to_f32() + 0.5) * sh / oh) - 0.5
+        let fy0 = std.f32.floor(fy)
+        let ty = fy - fy0
+        let y0 = clamp_i64(fy0.to_i64(), 0i64, src.h.to_i64() - 1).to_u64()
+        let y1 = clamp_i64((fy0.to_i64() + 1i64), 0i64, src.h.to_i64() - 1).to_u64()
+        for x in 0u64..out_w.to_u64() {
+            let fx = ((x.to_f32() + 0.5) * sw / ow) - 0.5
+            let fx0 = std.f32.floor(fx)
+            let tx = fx - fx0
+            let x0 = clamp_i64(fx0.to_i64(), 0i64, src.w.to_i64() - 1).to_u64()
+            let x1 = clamp_i64((fx0.to_i64() + 1i64), 0i64, src.w.to_i64() - 1).to_u64()
+            let i00 = (y0 * src.w.to_u64() + x0) * 4
+            let i10 = (y0 * src.w.to_u64() + x1) * 4
+            let i01 = (y1 * src.w.to_u64() + x0) * 4
+            let i11 = (y1 * src.w.to_u64() + x1) * 4
+            let di = (y * out_w.to_u64() + x) * 4
+            for c in 0u64..4u64 {
+                let top = lerp_u8(sp[i00 + c], sp[i10 + c], tx)
+                let bot = lerp_u8(sp[i01 + c], sp[i11 + c], tx)
+                dst[di + c] = lerp_u8(top, bot, ty)
+            }
+        }
+    }
+    .Some(ImageRgba { w: out_w, h: out_h, pixels: move dst })
+}
+
+fn clamp_i64(v: i64, lo: i64, hi: i64) -> i64 {
+    if v < lo { return lo }
+    if v > hi { return hi }
+    v
+}
+
+// ---------------------------------------------------------------------------
+// Encoders
+// ---------------------------------------------------------------------------
+
+fn push_u32_be(mut out: Vec<u8>, v: u32) {
+    out.push_byte((v >> 24).to_u8())
+    out.push_byte((v >> 16).to_u8())
+    out.push_byte((v >> 8).to_u8())
+    out.push_byte(v.to_u8())
+}
+
+fn push_u16_le(mut out: Vec<u8>, v: u16) {
+    out.push_byte((v & 255).to_u8())
+    out.push_byte((v >> 8).to_u8())
+}
+
+fn push_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push_byte((v & 255).to_u8())
+    out.push_byte(((v >> 8) & 255).to_u8())
+    out.push_byte(((v >> 16) & 255).to_u8())
+    out.push_byte(((v >> 24) & 255).to_u8())
+}
+
+fn png_chunk(mut out: Vec<u8>, tag: [u8; 4], data: [u8]) {
+    push_u32_be(mut out, data.len().to_u32())
+    let start = out.len()
+    for b in tag { out.push_byte(b) }
+    out.push_bytes(data)
+    let crc = crc32(out[start..out.len()].to_vec())
+    push_u32_be(mut out, crc)
+}
+
+pub fn encode_png_rgba(img: ImageRgba) -> Vec<u8> {
+    let out: Vec<u8> = Vec.new()
+    out.push_bytes([137u8, 80, 78, 71, 13, 10, 26, 10])
+    let ihdr: Vec<u8> = Vec.new()
+    push_u32_be(mut ihdr, img.w)
+    push_u32_be(mut ihdr, img.h)
+    ihdr.push_byte(8u8)
+    ihdr.push_byte(6u8)
+    ihdr.push_byte(0u8)
+    ihdr.push_byte(0u8)
+    ihdr.push_byte(0u8)
+    png_chunk(mut out, [73u8, 72, 68, 82], ihdr.view_of())
+    let row_bytes = img.w.to_u64() * 4
+    let raw: Vec<u8> = Vec.filled<u8>((row_bytes + 1) * img.h.to_u64(), 0)
+    let px = img.pixels.view_of()
+    for y in 0u64..img.h.to_u64() {
+        raw[y * (row_bytes + 1)] = 0u8
+        raw.copy_from_slice(y * (row_bytes + 1) + 1, px, y * row_bytes, row_bytes)
+    }
+    let compressed = std.compress.deflate.deflate_zlib(raw.view_of())
+    png_chunk(mut out, [73u8, 68, 65, 84], compressed.view_of())
+    png_chunk(mut out, [73u8, 69, 78, 68], [])
+    out
+}
+
+pub fn encode_bmp_rgba(img: ImageRgba) -> Vec<u8> {
+    let out: Vec<u8> = Vec.new()
+    let row = (img.w.to_u64() * 3 + 3) & ~3u64
+    let image_size = row * img.h.to_u64()
+    out.push_byte(66u8)
+    out.push_byte(77u8)
+    push_u32_le(mut out, (54u64 + image_size).to_u32())
+    push_u16_le(mut out, 0u16)
+    push_u16_le(mut out, 0u16)
+    push_u32_le(mut out, 54u32)
+    push_u32_le(mut out, 40u32)
+    push_u32_le(mut out, img.w.to_i64().to_u32())
+    push_u32_le(mut out, img.h.to_i64().to_u32())
+    push_u16_le(mut out, 1u16)
+    push_u16_le(mut out, 24u16)
+    push_u32_le(mut out, 0u32)
+    push_u32_le(mut out, image_size.to_u32())
+    push_u32_le(mut out, 2835u32)
+    push_u32_le(mut out, 2835u32)
+    push_u32_le(mut out, 0u32)
+    push_u32_le(mut out, 0u32)
+    let px = img.pixels.view_of()
+    let row_buf: Vec<u8> = Vec.filled<u8>(row, 0)
+    for yy in 0u64..img.h.to_u64() {
+        let y = img.h.to_u64() - 1 - yy
+        for x in 0u64..img.w.to_u64() {
+            let si = (y * img.w.to_u64() + x) * 4
+            let di = x * 3
+            row_buf[di] = px[si + 2]
+            row_buf[di + 1] = px[si + 1]
+            row_buf[di + 2] = px[si]
+        }
+        out.push_bytes(row_buf.view_of())
+    }
+    out
+}
+
+pub fn encode_image_rgba(img: ImageRgba, dest_name: str) -> Option<Vec<u8>> {
+    let fmt = image_output_format(dest_name)
+    if fmt == "png" { return .Some(encode_png_rgba(img)) }
+    if fmt == "bmp" { return .Some(encode_bmp_rgba(img)) }
+    .None
+}
+
+// ---------------------------------------------------------------------------
+// File-level operations
+// ---------------------------------------------------------------------------
+
+pub struct ImageEditResult {
+    pub status: u32 = 0
+    pub path: str = ""
+    pub bytes: u64 = 0
+    pub width: u32 = 0
+    pub height: u32 = 0
+    pub error: str = ""
+}
+
+pub fn edit_image_file(src: str, dest: str, transform: Option<ImageTransform>, crop: Option<(i64, i64, u64, u64)>, resize: Option<(u32, u32, ResizeFilter)>) -> ImageEditResult needs { std.sys.Fs, WinFs, WinShell } {
+    let res = ImageEditResult { path: dest.clone() }
+    let bytes = match read_bytes_opt(src.clone()) {
+        .Some(b) => b,
+        .None => { res.status = FS_STATUS_NOT_FOUND; res.error = "Image not found".clone(); return res },
+    };
+    let decoded = match decode_image_rgba(bytes.view_of(), 64_000_000) {
+        .Some(d) => d,
+        .None => { res.status = FS_STATUS_GENERIC; res.error = "Unsupported or malformed image".clone(); return res },
+    };
+    let work = match transform {
+        .Some(t) => transform_rgba(decoded, t),
+        .None => decoded,
+    };
+    let cropped = match crop {
+        .Some(c) => match crop_rgba(work, c.0, c.1, c.2, c.3) {
+            .Some(v) => v,
+            .None => { res.status = FS_STATUS_GENERIC; res.error = "Crop rectangle is outside the image".clone(); return res },
+        },
+        .None => work,
+    };
+    let final_img = match resize {
+        .Some(r) => match resize_rgba(cropped, r.0, r.1, r.2) {
+            .Some(v) => v,
+            .None => { res.status = FS_STATUS_GENERIC; res.error = "Invalid resize dimensions".clone(); return res },
+        },
+        .None => cropped,
+    };
+    let encoded = match encode_image_rgba(final_img.clone(), dest.clone()) {
+        .Some(b) => b,
+        .None => { res.status = FS_STATUS_GENERIC; res.error = "Output must be .png or .bmp".clone(); return res },
+    };
+    let parent = parent_path(dest.clone()) ?? ".".clone()
+    let _ = std.sys.Fs.make_dir_all(parent) catch { std.sys.IoError { .. } => {} }
+    let rc = write_bytes_file(dest.clone(), encoded.view_of())
+    if rc != FS_STATUS_SUCCESS { res.status = rc; res.error = "Could not write output image".clone(); return res }
+    res.status = FS_STATUS_SUCCESS
+    res.bytes = encoded.len()
+    res.width = final_img.w
+    res.height = final_img.h
+    res
+}
+
+/// Output path used by rotate/flip actions: PNG/BMP rotate in place; other
+/// formats are written as a sibling `_rotated.png`/`_flipped.png`.
+pub fn edited_output_path(src: str, suffix: str) -> str needs { std.sys.Fs, WinFs, WinShell } {
+    let ext = extension_lower(src.clone())
+    if ext == ".png" || ext == ".bmp" { return src.clone() }
+    let parent = parent_path(src.clone()) ?? ".".clone()
+    let stem = file_stem(file_name(src.clone()))
+    let desired = "${stem}_${suffix}.png"
+    unique_available_path(parent, desired, false)
+}
+
+pub fn rotate_image_path(src: str, left: bool, out_path: str) -> ImageEditResult needs { std.sys.Fs, WinFs, WinShell } {
+    let dest = if out_path.len() > 0 { out_path.clone() } else { edited_output_path(src.clone(), if left { "rotated" } else { "rotated" }) }
+    let t: ImageTransform = if left { .RotateLeft } else { .RotateRight }
+    edit_image_file(src, dest, .Some(t), .None, .None)
+}

@@ -1,0 +1,232 @@
+/// Home page widgets mirroring `Views/HomePage.xaml`, `WidgetsPage` and the
+/// Quick Access / Recent Files / Drives / Network / File Tags widget view models.
+namespace files
+
+pub fn quick_access_items(home_dir: str, aliases: Vec<FolderAlias>) -> Vec<WidgetItem> {
+    let out: Vec<WidgetItem> = []
+    if home_dir.len() > 0 {
+        let names: Vec<(str, str, str)> = [
+            ("Desktop", "Desktop", "desktop"),
+            ("Downloads", "Downloads", "downloads"),
+            ("Documents", "Documents", "documents"),
+            ("Pictures", "Pictures", "pictures"),
+            ("Music", "Music", "music"),
+            ("Videos", "Videos", "videos"),
+        ]
+        for n in names {
+            out.push(WidgetItem {
+                title: n.0.clone(),
+                subtitle: join_path(home_dir.clone(), n.0.clone()),
+                path: join_path(home_dir.clone(), n.0.clone()),
+                meta: n.2.clone(),
+                color: "".clone(),
+            })
+        }
+    }
+    for al in aliases {
+        if al.name.len() == 0 || al.path.len() == 0 { continue }
+        out.push(WidgetItem {
+            title: al.name.clone(),
+            subtitle: al.path.clone(),
+            path: al.path.clone(),
+            meta: "alias".clone(),
+            color: "".clone(),
+        })
+    }
+    out
+}
+
+pub fn recent_files_items(items: Vec<FileItem>, now_ms: i64, units: SizeUnit) -> Vec<WidgetItem> {
+    let out: Vec<WidgetItem> = []
+    for it in items {
+        let parent = parent_path(it.path.clone()) ?? "".clone()
+        let when = if it.modified_ms > 0 { format_relative(it.modified_ms, now_ms) } else { "".clone() }
+        let size = if it.is_folder() { "".clone() } else { short_size(it.size, units) }
+        let meta = if when.len() > 0 && size.len() > 0 { "${when} - ${size}" }
+            else if when.len() > 0 { when }
+            else { size }
+        out.push(WidgetItem {
+            title: it.name.clone(),
+            subtitle: if parent.len() > 0 { parent } else { it.path.clone() },
+            path: it.path.clone(),
+            meta,
+            color: "".clone(),
+        })
+    }
+    out
+}
+
+pub fn drive_widget_items(drives: Vec<DriveInfo>, units: SizeUnit) -> Vec<WidgetItem> {
+    let out: Vec<WidgetItem> = []
+    for d in drives {
+        let label = if d.label.len() > 0 { "${d.label} (${d.root})" } else { d.root.clone() }
+        let subtitle = if d.ready {
+            "${short_size(d.free_bytes, units)} free of ${short_size(d.total_bytes, units)}"
+        } else {
+            "Not ready".clone()
+        }
+        let pct = if d.total_bytes > 0 {
+            format_percent((d.used_bytes().to_f32()) / (d.total_bytes.to_f32()))
+        } else {
+            "".clone()
+        }
+        out.push(WidgetItem {
+            title: label,
+            subtitle,
+            path: d.root.clone(),
+            meta: pct,
+            color: if d.is_removable() { "#E8A33D".clone() } else { "".clone() },
+        })
+    }
+    out
+}
+
+pub fn network_widget_items(network: Vec<NetworkLocation>) -> Vec<WidgetItem> {
+    let out: Vec<WidgetItem> = []
+    for n in network {
+        let title = if n.name.len() > 0 { n.name.clone() } else { n.path.clone() }
+        let subtitle = if n.reachable { "Available".clone() } else { "Unavailable".clone() }
+        out.push(WidgetItem {
+            title,
+            subtitle,
+            path: n.path.clone(),
+            meta: n.kind.clone(),
+            color: if n.reachable { "".clone() } else { "#B0B0B0".clone() },
+        })
+    }
+    out
+}
+
+pub fn file_tag_widget_items(tags: Vec<Tag>, store: TagStore) -> Vec<WidgetItem> {
+    let out: Vec<WidgetItem> = []
+    for tag in tags {
+        let count = paths_for_tag(store.clone(), tag.uid.clone()).len()
+        out.push(WidgetItem {
+            title: tag.name.clone(),
+            subtitle: "${format_count(count)} tagged items",
+            path: "Tag:${tag.uid}",
+            meta: format_count(count),
+            color: tag.color.clone(),
+        })
+    }
+    out
+}
+
+pub fn build_home_widgets(
+    settings: Settings,
+    home_dir: str,
+    recent: Vec<FileItem>,
+    drives: Vec<DriveInfo>,
+    network: Vec<NetworkLocation>,
+    tags: Vec<Tag>,
+    store: TagStore,
+    now_ms: i64,
+) -> Vec<WidgetCard> {
+    let out: Vec<WidgetCard> = []
+    if settings.show_quick_access_widget {
+        out.push(WidgetCard {
+            id: "quick-access".clone(),
+            title: "Quick access".clone(),
+            icon: "home".clone(),
+            expanded: settings.folders_widget_expanded,
+            items: quick_access_items(home_dir.clone(), settings.folder_aliases.clone()),
+        })
+    }
+    if settings.show_recent_files_widget {
+        out.push(WidgetCard {
+            id: "recent".clone(),
+            title: "Recent files".clone(),
+            icon: "recent".clone(),
+            expanded: settings.recent_files_widget_expanded,
+            items: recent_files_items(recent, now_ms, settings.size_unit_format),
+        })
+    }
+    if settings.show_drives_widget {
+        out.push(WidgetCard {
+            id: "drives".clone(),
+            title: "Drives".clone(),
+            icon: "drive".clone(),
+            expanded: settings.drives_widget_expanded,
+            items: drive_widget_items(drives, settings.size_unit_format),
+        })
+    }
+    if settings.show_network_locations_widget {
+        out.push(WidgetCard {
+            id: "network".clone(),
+            title: "Network".clone(),
+            icon: "network".clone(),
+            expanded: settings.network_locations_widget_expanded,
+            items: network_widget_items(network),
+        })
+    }
+    if settings.show_file_tags_widget {
+        out.push(WidgetCard {
+            id: "tags".clone(),
+            title: "File tags".clone(),
+            icon: "tag".clone(),
+            expanded: settings.file_tags_widget_expanded,
+            items: file_tag_widget_items(tags, store),
+        })
+    }
+    out
+}
+
+pub fn home_widget_by_id(widgets: Vec<WidgetCard>, id: str) -> Option<WidgetCard> {
+    for w in widgets {
+        if w.id == id { return .Some(w.clone()) }
+    }
+    .None
+}
+
+pub fn toggle_widget_expanded(mut widgets: Vec<WidgetCard>, id: str) -> () {
+    for i in 0..widgets.len() {
+        if widgets[i].id == id {
+            widgets[i].expanded = !widgets[i].expanded
+            return
+        }
+    }
+}
+
+/// Record a path at the front of the recent-files MRU list.
+pub fn push_recent_file(recent: Vec<str>, path: str, max: u64) -> Vec<str> {
+    let out: Vec<str> = [path.clone()]
+    for p in recent {
+        if out.len() >= max { break }
+        if !eq_ignore_case(p.clone(), path.clone()) { out.push(p.clone()) }
+    }
+    out
+}
+
+/// Record a search query in the previous-searches list.
+pub fn push_previous_search(searches: Vec<str>, query: str, max: u64) -> Vec<str> {
+    let q = std.text.trim(query.clone())
+    if q.len() == 0 { return searches.clone() }
+    let out: Vec<str> = [q.clone()]
+    for s in searches {
+        if out.len() >= max { break }
+        if !eq_ignore_case(s.clone(), q.clone()) { out.push(s.clone()) }
+    }
+    out
+}
+
+pub fn widgets_total_items(widgets: Vec<WidgetCard>) -> u64 {
+    let n: u64 = 0
+    for w in widgets { n += w.items.len() }
+    n
+}
+
+/// Collect the distinct folder paths needed to build the Recent Files widget.
+pub fn recent_file_paths(settings: Settings, session: SessionState, max: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in session.recent_files {
+        if out.len() >= max { break }
+        out.push(p.clone())
+    }
+    if out.len() == 0 {
+        for p in settings.recent_files {
+            if out.len() >= max { break }
+            out.push(p.clone())
+        }
+    }
+    out
+}

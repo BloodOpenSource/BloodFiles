@@ -1,0 +1,985 @@
+// Native Windows shell shims for BloodFiles (WinShell service).
+#include "win_common.h"
+#include <shlobj.h>
+#include <shobjidl.h>
+#include <shellapi.h>
+#include <objbase.h>
+#include <shlwapi.h>
+#include <aclapi.h>
+#include <sddl.h>
+#include <wincrypt.h>
+#include <wintrust.h>
+#include <softpub.h>
+#include <winnetwk.h>
+#include <winioctl.h>
+#include <knownfolders.h>
+
+// ---------------------------------------------------------------------------
+// Known folders
+// ---------------------------------------------------------------------------
+
+static const KNOWNFOLDERID *bf_known_folder_id(uint32_t id) {
+    switch (id) {
+        case 0: return &FOLDERID_Profile;
+        case 1: return &FOLDERID_Desktop;
+        case 2: return &FOLDERID_Downloads;
+        case 3: return &FOLDERID_Documents;
+        case 4: return &FOLDERID_Pictures;
+        case 5: return &FOLDERID_Music;
+        case 6: return &FOLDERID_Videos;
+        case 8: return &FOLDERID_LocalAppData;
+        case 9: return &FOLDERID_RoamingAppData;
+        case 10: return &FOLDERID_Windows;
+        case 11: return &FOLDERID_ProgramFiles;
+        case 12: return &FOLDERID_System;
+        case 13: return &FOLDERID_ProgramData;
+        default: return NULL;
+    }
+}
+
+int32_t bloodfiles_known_folder(uint32_t id, uint8_t *out, size_t out_cap) {
+    const KNOWNFOLDERID *fid = bf_known_folder_id(id);
+    if (!fid) return 0;
+    PWSTR path = NULL;
+    HRESULT hr = SHGetKnownFolderPath(fid, 0, NULL, &path);
+    if (FAILED(hr) || !path) return 0;
+    int32_t rc = bf_wide_to_utf8_buf(path, out, out_cap);
+    CoTaskMemFree(path);
+    return rc;
+}
+
+// ---------------------------------------------------------------------------
+// Drives
+// ---------------------------------------------------------------------------
+
+static const char *bf_drive_kind(UINT type) {
+    switch (type) {
+        case DRIVE_REMOVABLE: return "removable";
+        case DRIVE_FIXED: return "fixed";
+        case DRIVE_REMOTE: return "network";
+        case DRIVE_CDROM: return "cdrom";
+        case DRIVE_RAMDISK: return "ram";
+        case DRIVE_NO_ROOT_DIR: return "norootdirectory";
+        default: return "unknown";
+    }
+}
+
+static void bf_append_drive(bf_buf *b, const wchar_t *root) {
+    UINT type = GetDriveTypeW(root);
+    wchar_t label[256];
+    wchar_t fs[64];
+    label[0] = 0;
+    fs[0] = 0;
+    DWORD serial = 0, max_comp = 0, flags = 0;
+    BOOL ready = GetVolumeInformationW(root, label, 256, &serial, &max_comp, &flags, fs, 64);
+    ULARGE_INTEGER avail, total, free_total;
+    avail.QuadPart = 0;
+    total.QuadPart = 0;
+    free_total.QuadPart = 0;
+    GetDiskFreeSpaceExW(root, &avail, &total, &free_total);
+    wchar_t win_dir[MAX_PATH];
+    UINT win_len = GetWindowsDirectoryW(win_dir, MAX_PATH);
+    int is_system = 0;
+    if (win_len >= 2) {
+        wchar_t sys_letter = win_dir[0];
+        if (sys_letter >= L'a' && sys_letter <= L'z') sys_letter = (wchar_t)(sys_letter - 32);
+        wchar_t root_letter = root[0];
+        if (root_letter >= L'a' && root_letter <= L'z') root_letter = (wchar_t)(root_letter - 32);
+        is_system = sys_letter == root_letter;
+    }
+    int ejectable = (type == DRIVE_REMOVABLE || type == DRIVE_CDROM);
+    bf_buf_append(b, "{");
+    bf_buf_key_wide(b, "root", root);
+    bf_buf_append(b, ",");
+    bf_buf_key_wide(b, "label", label);
+    bf_buf_append(b, ",");
+    bf_buf_key_str(b, "kind", bf_drive_kind(type));
+    bf_buf_append(b, ",");
+    bf_buf_key_u64(b, "total", total.QuadPart);
+    bf_buf_append(b, ",");
+    bf_buf_key_u64(b, "free", avail.QuadPart);
+    bf_buf_append(b, ",");
+    bf_buf_key_wide(b, "fs", fs);
+    bf_buf_append(b, ",");
+    bf_buf_key_bool(b, "ready", ready != 0);
+    bf_buf_append(b, ",");
+    bf_buf_key_bool(b, "ejectable", ejectable);
+    bf_buf_append(b, ",");
+    bf_buf_key_bool(b, "system", is_system);
+    bf_buf_append(b, "}");
+}
+
+int32_t bloodfiles_drives(uint8_t *out, size_t out_cap) {
+    wchar_t buf[512];
+    DWORD n = GetLogicalDriveStringsW(512, buf);
+    if (n == 0) return 0;
+    bf_buf b;
+    bf_buf_init(&b);
+    bf_buf_append(&b, "[");
+    int first = 1;
+    for (wchar_t *p = buf; *p; p += wcslen(p) + 1) {
+        if (!first) bf_buf_append(&b, ",");
+        first = 0;
+        bf_append_drive(&b, p);
+    }
+    bf_buf_append(&b, "]");
+    int32_t rc = bf_copy_out(&b, out, out_cap);
+    bf_buf_free(&b);
+    return rc;
+}
+
+int32_t bloodfiles_volume_info(const uint8_t *root, size_t rlen, uint8_t *out, size_t out_cap) {
+    if (!root || rlen == 0) return 0;
+    wchar_t *wroot = bf_utf8_to_wide(root, rlen);
+    if (!wroot) return 0;
+    if (GetDriveTypeW(wroot) == DRIVE_NO_ROOT_DIR) { free(wroot); return 0; }
+    bf_buf b;
+    bf_buf_init(&b);
+    bf_append_drive(&b, wroot);
+    free(wroot);
+    int32_t rc = bf_copy_out(&b, out, out_cap);
+    bf_buf_free(&b);
+    return rc;
+}
+
+// ---------------------------------------------------------------------------
+// Shell execution, properties, format, eject
+// ---------------------------------------------------------------------------
+
+int32_t bloodfiles_shell_execute(const uint8_t *path, size_t plen, const uint8_t *verb, size_t vlen,
+                                 const uint8_t *args, size_t alen, int32_t admin) {
+    if (!path || plen == 0) return 1;
+    wchar_t *wpath = bf_utf8_to_wide(path, plen);
+    wchar_t *wverb = bf_utf8_to_wide(verb, vlen);
+    wchar_t *wargs = bf_utf8_to_wide(args, alen);
+    if (!wpath) { free(wverb); free(wargs); return 1; }
+    SHELLEXECUTEINFOW sei;
+    memset(&sei, 0, sizeof sei);
+    sei.cbSize = sizeof sei;
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+    sei.hwnd = NULL;
+    const wchar_t *v = (wverb && wverb[0]) ? wverb : (admin ? L"runas" : L"open");
+    sei.lpVerb = v;
+    sei.lpFile = wpath;
+    sei.lpParameters = (wargs && wargs[0]) ? wargs : NULL;
+    sei.nShow = SW_SHOWNORMAL;
+    BOOL ok = ShellExecuteExW(&sei);
+    if (ok && sei.hProcess) CloseHandle(sei.hProcess);
+    free(wpath);
+    free(wverb);
+    free(wargs);
+    return ok ? 0 : 1;
+}
+
+int32_t bloodfiles_open_properties(const uint8_t *path, size_t plen) {
+    if (!path || plen == 0) return 1;
+    wchar_t *wpath = bf_utf8_to_wide(path, plen);
+    if (!wpath) return 1;
+    SHELLEXECUTEINFOW sei;
+    memset(&sei, 0, sizeof sei);
+    sei.cbSize = sizeof sei;
+    sei.fMask = SEE_MASK_INVOKEIDLIST;
+    sei.hwnd = NULL;
+    sei.lpVerb = L"properties";
+    sei.lpFile = wpath;
+    sei.nShow = SW_SHOWNORMAL;
+    BOOL ok = ShellExecuteExW(&sei);
+    free(wpath);
+    return ok ? 0 : 1;
+}
+
+typedef LONG (WINAPI *BfSHFormatDrive)(HWND, UINT, UINT, UINT);
+
+int32_t bloodfiles_format_dialog(const uint8_t *root, size_t rlen) {
+    if (!root || rlen == 0) return 1;
+    wchar_t *wroot = bf_utf8_to_wide(root, rlen);
+    if (!wroot) return 1;
+    UINT drive = 0;
+    wchar_t c = wroot[0];
+    if (c >= L'a' && c <= L'z') c = (wchar_t)(c - 32);
+    if (c >= L'A' && c <= L'Z') drive = (UINT)(c - L'A');
+    free(wroot);
+    HMODULE shell = GetModuleHandleW(L"shell32.dll");
+    if (!shell) return 1;
+    BfSHFormatDrive fn = (BfSHFormatDrive)(void *)GetProcAddress(shell, "SHFormatDrive");
+    if (!fn) return 1;
+    LONG res = fn(NULL, drive, 0xFFFF, 0);
+    return res >= 0 ? 0 : 1;
+}
+
+int32_t bloodfiles_eject_drive(const uint8_t *root, size_t rlen) {
+    if (!root || rlen == 0) return 1;
+    wchar_t *wroot = bf_utf8_to_wide(root, rlen);
+    if (!wroot) return 1;
+    wchar_t device[16];
+    wchar_t c = wroot[0];
+    if (c >= L'a' && c <= L'z') c = (wchar_t)(c - 32);
+    free(wroot);
+    if (c < L'A' || c > L'Z') return 1;
+    _snwprintf(device, 16, L"\\\\.\\%c:", c);
+    HANDLE h = CreateFileW(device, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 1;
+    DWORD bytes = 0;
+    DeviceIoControl(h, FSCTL_LOCK_VOLUME, NULL, 0, NULL, 0, &bytes, NULL);
+    DeviceIoControl(h, FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL, 0, &bytes, NULL);
+    BOOL ok = DeviceIoControl(h, IOCTL_STORAGE_EJECT_MEDIA, NULL, 0, NULL, 0, &bytes, NULL);
+    CloseHandle(h);
+    return ok ? 0 : 1;
+}
+
+// ---------------------------------------------------------------------------
+// Clipboard
+// ---------------------------------------------------------------------------
+
+static int bf_open_clipboard(void) {
+    for (int i = 0; i < 20; i++) {
+        if (OpenClipboard(NULL)) return 1;
+        Sleep(10);
+    }
+    return 0;
+}
+
+int32_t bloodfiles_clipboard_set_files(const uint8_t *paths, size_t plen, int32_t cut) {
+    if (!paths) return 1;
+    size_t count = 0;
+    size_t total_chars = 0;
+    size_t i = 0;
+    while (i < plen) {
+        size_t start = i;
+        while (i < plen && paths[i] != '\n') i++;
+        size_t end = i;
+        if (end > start && paths[end - 1] == '\r') end--;
+        if (end > start) {
+            wchar_t *wp = bf_utf8_to_wide(paths + start, end - start);
+            if (wp) {
+                total_chars += wcslen(wp) + 1;
+                free(wp);
+                count++;
+            }
+        }
+        if (i < plen) i++;
+    }
+    if (count == 0) return 1;
+    size_t bytes = sizeof(DROPFILES) + (total_chars + 1) * sizeof(wchar_t);
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes);
+    if (!hMem) return 1;
+    DROPFILES *df = (DROPFILES *)GlobalLock(hMem);
+    if (!df) { GlobalFree(hMem); return 1; }
+    df->pFiles = sizeof(DROPFILES);
+    df->fWide = TRUE;
+    wchar_t *dest = (wchar_t *)((uint8_t *)df + sizeof(DROPFILES));
+    i = 0;
+    while (i < plen) {
+        size_t start = i;
+        while (i < plen && paths[i] != '\n') i++;
+        size_t end = i;
+        if (end > start && paths[end - 1] == '\r') end--;
+        if (end > start) {
+            wchar_t *wp = bf_utf8_to_wide(paths + start, end - start);
+            if (wp) {
+                size_t len = wcslen(wp);
+                memcpy(dest, wp, (len + 1) * sizeof(wchar_t));
+                dest += len + 1;
+                free(wp);
+            }
+        }
+        if (i < plen) i++;
+    }
+    *dest = 0;
+    GlobalUnlock(hMem);
+    if (!bf_open_clipboard()) { GlobalFree(hMem); return 1; }
+    EmptyClipboard();
+    if (!SetClipboardData(CF_HDROP, hMem)) {
+        CloseClipboard();
+        GlobalFree(hMem);
+        return 1;
+    }
+    UINT effect_fmt = RegisterClipboardFormatW(L"Preferred DropEffect");
+    if (effect_fmt) {
+        HGLOBAL hEffect = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DWORD));
+        if (hEffect) {
+            DWORD *eff = (DWORD *)GlobalLock(hEffect);
+            if (eff) {
+                *eff = cut ? DROPEFFECT_MOVE : DROPEFFECT_COPY;
+                GlobalUnlock(hEffect);
+                if (!SetClipboardData(effect_fmt, hEffect)) GlobalFree(hEffect);
+            } else {
+                GlobalFree(hEffect);
+            }
+        }
+    }
+    CloseClipboard();
+    return 0;
+}
+
+int32_t bloodfiles_clipboard_get_files(uint8_t *out, size_t out_cap, int32_t *cut) {
+    if (cut) *cut = 0;
+    if (!bf_open_clipboard()) return 0;
+    HDROP drop = (HDROP)GetClipboardData(CF_HDROP);
+    if (!drop) { CloseClipboard(); return 0; }
+    UINT count = DragQueryFileW(drop, 0xFFFFFFFF, NULL, 0);
+    bf_buf b;
+    bf_buf_init(&b);
+    bf_buf_append(&b, "[");
+    for (UINT i = 0; i < count; i++) {
+        wchar_t path[32768];
+        UINT len = DragQueryFileW(drop, i, path, 32768);
+        if (len == 0) continue;
+        if (i > 0) bf_buf_append(&b, ",");
+        bf_buf_append_wide_json_str(&b, path);
+    }
+    bf_buf_append(&b, "]");
+    UINT effect_fmt = RegisterClipboardFormatW(L"Preferred DropEffect");
+    if (effect_fmt) {
+        HGLOBAL hEffect = GetClipboardData(effect_fmt);
+        if (hEffect) {
+            DWORD *eff = (DWORD *)GlobalLock(hEffect);
+            if (eff) {
+                if (cut && (*eff & DROPEFFECT_MOVE)) *cut = 1;
+                GlobalUnlock(hEffect);
+            }
+        }
+    }
+    CloseClipboard();
+    int32_t rc = bf_copy_out(&b, out, out_cap);
+    bf_buf_free(&b);
+    return rc;
+}
+
+int32_t bloodfiles_clipboard_set_text(const uint8_t *text, size_t tlen) {
+    if (!text) return 1;
+    wchar_t *wtext = bf_utf8_to_wide(text, tlen);
+    if (!wtext) return 1;
+    size_t bytes = (wcslen(wtext) + 1) * sizeof(wchar_t);
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (!hMem) { free(wtext); return 1; }
+    void *dst = GlobalLock(hMem);
+    if (!dst) { GlobalFree(hMem); free(wtext); return 1; }
+    memcpy(dst, wtext, bytes);
+    GlobalUnlock(hMem);
+    free(wtext);
+    if (!bf_open_clipboard()) { GlobalFree(hMem); return 1; }
+    EmptyClipboard();
+    if (!SetClipboardData(CF_UNICODETEXT, hMem)) {
+        CloseClipboard();
+        GlobalFree(hMem);
+        return 1;
+    }
+    CloseClipboard();
+    return 0;
+}
+
+int32_t bloodfiles_clipboard_get_text(uint8_t *out, size_t out_cap) {
+    if (!bf_open_clipboard()) return 0;
+    HANDLE h = GetClipboardData(CF_UNICODETEXT);
+    if (!h) { CloseClipboard(); return 0; }
+    const wchar_t *w = (const wchar_t *)GlobalLock(h);
+    int32_t rc = 0;
+    if (w) {
+        rc = bf_wide_to_utf8_buf(w, out, out_cap);
+        GlobalUnlock(h);
+    }
+    CloseClipboard();
+    return rc;
+}
+
+// ---------------------------------------------------------------------------
+// WSL distros and network locations
+// ---------------------------------------------------------------------------
+
+int32_t bloodfiles_wsl_distros(uint8_t *out, size_t out_cap) {
+    HKEY root = NULL;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Lxss", 0, KEY_READ, &root) != ERROR_SUCCESS) {
+        return 0;
+    }
+    wchar_t default_guid[128];
+    DWORD def_len = sizeof default_guid;
+    default_guid[0] = 0;
+    RegQueryValueExW(root, NULL, NULL, NULL, (LPBYTE)default_guid, &def_len);
+    bf_buf b;
+    bf_buf_init(&b);
+    bf_buf_append(&b, "[");
+    int first = 1;
+    for (DWORD idx = 0;; idx++) {
+        wchar_t sub[256];
+        DWORD sub_len = 256;
+        LONG r = RegEnumKeyExW(root, idx, sub, &sub_len, NULL, NULL, NULL, NULL);
+        if (r != ERROR_SUCCESS) break;
+        HKEY sk = NULL;
+        if (RegOpenKeyExW(root, sub, 0, KEY_READ, &sk) != ERROR_SUCCESS) continue;
+        wchar_t name[256];
+        wchar_t base[1024];
+        DWORD name_len = sizeof name;
+        DWORD base_len = sizeof base;
+        name[0] = 0;
+        base[0] = 0;
+        DWORD type = 0;
+        RegQueryValueExW(sk, L"DistributionName", NULL, &type, (LPBYTE)name, &name_len);
+        RegQueryValueExW(sk, L"BasePath", NULL, &type, (LPBYTE)base, &base_len);
+        RegCloseKey(sk);
+        if (!name[0]) continue;
+        if (!first) bf_buf_append(&b, ",");
+        first = 0;
+        bf_buf_append(&b, "{");
+        bf_buf_key_wide(&b, "name", name);
+        bf_buf_append(&b, ",");
+        bf_buf_key_wide(&b, "base_path", base);
+        bf_buf_append(&b, ",");
+        bf_buf_key_bool(&b, "default", _wcsicmp(sub, default_guid) == 0);
+        bf_buf_append(&b, "}");
+    }
+    RegCloseKey(root);
+    bf_buf_append(&b, "]");
+    int32_t rc = bf_copy_out(&b, out, out_cap);
+    bf_buf_free(&b);
+    return rc;
+}
+
+typedef struct {
+    wchar_t **paths;
+    size_t count;
+} BfSeen;
+
+static int bf_seen_add(BfSeen *seen, const wchar_t *path) {
+    for (size_t i = 0; i < seen->count; i++) {
+        if (_wcsicmp(seen->paths[i], path) == 0) return 0;
+    }
+    wchar_t **grown = (wchar_t **)realloc(seen->paths, (seen->count + 1) * sizeof(wchar_t *));
+    if (!grown) return 0;
+    seen->paths = grown;
+    size_t len = wcslen(path);
+    wchar_t *copy = (wchar_t *)malloc((len + 1) * sizeof(wchar_t));
+    if (!copy) return 0;
+    wcscpy(copy, path);
+    seen->paths[seen->count++] = copy;
+    return 1;
+}
+
+static void bf_append_network_entry(bf_buf *b, int *first, const wchar_t *local, const wchar_t *remote, const char *kind) {
+    if (!remote || !remote[0]) return;
+    if (!*first) bf_buf_append(b, ",");
+    *first = 0;
+    const wchar_t *name = (local && local[0]) ? local : remote;
+    const wchar_t *path = (local && local[0]) ? local : remote;
+    bf_buf_append(b, "{");
+    bf_buf_key_wide(b, "name", name);
+    bf_buf_append(b, ",");
+    bf_buf_key_wide(b, "path", path);
+    bf_buf_append(b, ",");
+    bf_buf_key_str(b, "kind", kind);
+    bf_buf_append(b, ",");
+    bf_buf_key_bool(b, "reachable", 1);
+    bf_buf_append(b, "}");
+}
+
+int32_t bloodfiles_network_locations(uint8_t *out, size_t out_cap) {
+    bf_buf b;
+    bf_buf_init(&b);
+    bf_buf_append(&b, "[");
+    int first = 1;
+    BfSeen seen;
+    seen.paths = NULL;
+    seen.count = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        DWORD scope = pass == 0 ? RESOURCE_CONNECTED : RESOURCE_REMEMBERED;
+        HANDLE hEnum = NULL;
+        if (WNetOpenEnumW(scope, RESOURCETYPE_DISK, 0, NULL, &hEnum) != NO_ERROR) continue;
+        NETRESOURCEW *nr = (NETRESOURCEW *)malloc(16384);
+        if (!nr) { WNetCloseEnum(hEnum); continue; }
+        for (;;) {
+            DWORD count = 0xFFFFFFFF;
+            DWORD size = 16384;
+            DWORD r = WNetEnumResourceW(hEnum, &count, nr, &size);
+            if (r != NO_ERROR) break;
+            for (DWORD i = 0; i < count; i++) {
+                const wchar_t *remote = nr[i].lpRemoteName;
+                const wchar_t *local = nr[i].lpLocalName;
+                const wchar_t *path = (local && local[0]) ? local : remote;
+                if (!path) continue;
+                if (!bf_seen_add(&seen, path)) continue;
+                bf_append_network_entry(&b, &first, local, remote, (local && local[0]) ? "drive" : "share");
+            }
+        }
+        free(nr);
+        WNetCloseEnum(hEnum);
+    }
+    for (size_t i = 0; i < seen.count; i++) free(seen.paths[i]);
+    free(seen.paths);
+    bf_buf_append(&b, "]");
+    int32_t rc = bf_copy_out(&b, out, out_cap);
+    bf_buf_free(&b);
+    return rc;
+}
+
+// ---------------------------------------------------------------------------
+// Security
+// ---------------------------------------------------------------------------
+
+static void bf_sid_string(PSID sid, wchar_t *out, size_t out_cap) {
+    out[0] = 0;
+    if (!sid) return;
+    LPWSTR s = NULL;
+    if (ConvertSidToStringSidW(sid, &s)) {
+        _snwprintf(out, out_cap, L"%ls", s);
+        LocalFree(s);
+    }
+}
+
+static void bf_sid_principal(PSID sid, wchar_t *out, size_t out_cap, wchar_t *sid_out, size_t sid_cap) {
+    out[0] = 0;
+    sid_out[0] = 0;
+    if (!sid) return;
+    bf_sid_string(sid, sid_out, sid_cap);
+    wchar_t name[256];
+    wchar_t domain[256];
+    DWORD name_len = 256;
+    DWORD dom_len = 256;
+    SID_NAME_USE use;
+    if (LookupAccountSidW(NULL, sid, name, &name_len, domain, &dom_len, &use)) {
+        if (domain[0]) _snwprintf(out, out_cap, L"%ls\\%ls", domain, name);
+        else _snwprintf(out, out_cap, L"%ls", name);
+    } else {
+        _snwprintf(out, out_cap, L"%ls", sid_out);
+    }
+}
+
+static void bf_append_rights(bf_buf *b, DWORD mask) {
+    if (mask == 0x1F01FF || mask == GENERIC_ALL) {
+        bf_buf_append(b, "Full control");
+        return;
+    }
+    char out[256];
+    out[0] = 0;
+    struct { DWORD bit; const char *name; } bits[] = {
+        { FILE_READ_DATA, "Read" },
+        { FILE_WRITE_DATA, "Write" },
+        { FILE_APPEND_DATA, "Append" },
+        { FILE_EXECUTE, "Execute" },
+        { DELETE, "Delete" },
+        { WRITE_DAC, "Change permissions" },
+        { WRITE_OWNER, "Take ownership" },
+        { READ_CONTROL, "Read permissions" },
+    };
+    for (size_t i = 0; i < sizeof bits / sizeof bits[0]; i++) {
+        if (mask & bits[i].bit) {
+            if (out[0]) strncat(out, ", ", sizeof out - strlen(out) - 1);
+            strncat(out, bits[i].name, sizeof out - strlen(out) - 1);
+        }
+    }
+    if (!out[0]) {
+        snprintf(out, sizeof out, "0x%lx", (unsigned long)mask);
+    }
+    bf_buf_append_json_str(b, out);
+}
+
+static void bf_append_ace_flags(bf_buf *b, BYTE flags) {
+    char out[256];
+    out[0] = 0;
+    struct { BYTE bit; const char *name; } bits[] = {
+        { OBJECT_INHERIT_ACE, "ObjectInherit" },
+        { CONTAINER_INHERIT_ACE, "ContainerInherit" },
+        { NO_PROPAGATE_INHERIT_ACE, "NoPropagate" },
+        { INHERIT_ONLY_ACE, "InheritOnly" },
+        { INHERITED_ACE, "Inherited" },
+    };
+    for (size_t i = 0; i < sizeof bits / sizeof bits[0]; i++) {
+        if (flags & bits[i].bit) {
+            if (out[0]) strncat(out, ", ", sizeof out - strlen(out) - 1);
+            strncat(out, bits[i].name, sizeof out - strlen(out) - 1);
+        }
+    }
+    bf_buf_append_json_str(b, out);
+}
+
+static DWORD bf_current_user_sid(PSID *out_sid, PSECURITY_DESCRIPTOR *out_sd) {
+    *out_sid = NULL;
+    *out_sd = NULL;
+    HANDLE token = NULL;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return 1;
+    DWORD len = 0;
+    GetTokenInformation(token, TokenUser, NULL, 0, &len);
+    if (len == 0) { CloseHandle(token); return 1; }
+    TOKEN_USER *tu = (TOKEN_USER *)malloc(len);
+    if (!tu) { CloseHandle(token); return 1; }
+    DWORD err = 1;
+    if (GetTokenInformation(token, TokenUser, tu, len, &len)) {
+        DWORD sid_len = GetLengthSid(tu->User.Sid);
+        PSID copy = (PSID)malloc(sid_len);
+        if (copy) {
+            CopySid(sid_len, copy, tu->User.Sid);
+            *out_sid = copy;
+            err = 0;
+        }
+    }
+    free(tu);
+    CloseHandle(token);
+    return err;
+}
+
+int32_t bloodfiles_security_info(const uint8_t *path, size_t plen, uint8_t *out, size_t out_cap) {
+    if (!path || plen == 0) return 0;
+    wchar_t *wpath = bf_utf8_to_wide(path, plen);
+    if (!wpath) return 0;
+    wchar_t *longp = bf_long_wide(wpath);
+    free(wpath);
+    if (!longp) return 0;
+    PSID owner = NULL, group = NULL;
+    PACL dacl = NULL;
+    PSECURITY_DESCRIPTOR sd = NULL;
+    DWORD err = GetNamedSecurityInfoW(longp, SE_FILE_OBJECT,
+                                      OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                                      &owner, &group, &dacl, NULL, &sd);
+    free(longp);
+    bf_buf b;
+    bf_buf_init(&b);
+    bf_buf_append(&b, "{");
+    if (err != ERROR_SUCCESS) {
+        bf_buf_key_str(&b, "owner", "");
+        bf_buf_append(&b, ",");
+        bf_buf_key_str(&b, "owner_sid", "");
+        bf_buf_append(&b, ",");
+        bf_buf_key_str(&b, "group", "");
+        bf_buf_append(&b, ",");
+        bf_buf_key_bool(&b, "can_write", 0);
+        bf_buf_append(&b, ",");
+        bf_buf_key_str(&b, "error", err == ERROR_ACCESS_DENIED ? "Access denied" : "Could not read security descriptor");
+        bf_buf_append(&b, ",\"entries\":[]}");
+        int32_t rc = bf_copy_out(&b, out, out_cap);
+        bf_buf_free(&b);
+        return rc;
+    }
+    wchar_t owner_name[512], owner_sid[256], group_name[512], group_sid[256];
+    bf_sid_principal(owner, owner_name, 512, owner_sid, 256);
+    bf_sid_principal(group, group_name, 512, group_sid, 256);
+    int can_write = 0;
+    if (dacl) {
+        PSID user_sid = NULL;
+        PSECURITY_DESCRIPTOR dummy = NULL;
+        if (bf_current_user_sid(&user_sid, &dummy) == 0) {
+            TRUSTEE_W trustee;
+            memset(&trustee, 0, sizeof trustee);
+            trustee.TrusteeForm = TRUSTEE_IS_SID;
+            trustee.TrusteeType = TRUSTEE_IS_USER;
+            trustee.ptstrName = (LPWSTR)user_sid;
+            DWORD rights = 0;
+            if (GetEffectiveRightsFromAclW(dacl, &trustee, &rights) == ERROR_SUCCESS) {
+                if (rights & (FILE_WRITE_DATA | FILE_APPEND_DATA | GENERIC_WRITE | WRITE_DAC | WRITE_OWNER | GENERIC_ALL)) can_write = 1;
+            }
+            free(user_sid);
+        }
+    }
+    bf_buf_key_wide(&b, "owner", owner_name);
+    bf_buf_append(&b, ",");
+    bf_buf_key_wide(&b, "owner_sid", owner_sid);
+    bf_buf_append(&b, ",");
+    bf_buf_key_wide(&b, "group", group_name);
+    bf_buf_append(&b, ",");
+    bf_buf_key_bool(&b, "can_write", can_write);
+    bf_buf_append(&b, ",");
+    bf_buf_key_str(&b, "error", "");
+    bf_buf_append(&b, ",\"entries\":[");
+    int first = 1;
+    if (dacl) {
+        ACL_SIZE_INFORMATION asi;
+        if (GetAclInformation(dacl, &asi, sizeof asi, AclSizeInformation)) {
+            for (DWORD i = 0; i < asi.AceCount; i++) {
+                LPVOID ace_ptr = NULL;
+                if (!GetAce(dacl, i, &ace_ptr)) continue;
+                ACE_HEADER *hdr = (ACE_HEADER *)ace_ptr;
+                int is_allow = hdr->AceType == ACCESS_ALLOWED_ACE_TYPE;
+                int is_deny = hdr->AceType == ACCESS_DENIED_ACE_TYPE;
+                if (!is_allow && !is_deny) continue;
+                ACCESS_ALLOWED_ACE *ace = (ACCESS_ALLOWED_ACE *)ace_ptr;
+                PSID sid = (PSID)&ace->SidStart;
+                wchar_t principal[512], sid_str[256];
+                bf_sid_principal(sid, principal, 512, sid_str, 256);
+                if (!first) bf_buf_append(&b, ",");
+                first = 0;
+                bf_buf_append(&b, "{");
+                bf_buf_key_wide(&b, "principal", principal);
+                bf_buf_append(&b, ",");
+                bf_buf_key_wide(&b, "sid", sid_str);
+                bf_buf_append(&b, ",");
+                bf_buf_key_str(&b, "type", is_allow ? "Allow" : "Deny");
+                bf_buf_append(&b, ",\"rights\":");
+                bf_append_rights(&b, ace->Mask);
+                bf_buf_append(&b, ",\"flags\":");
+                bf_append_ace_flags(&b, hdr->AceFlags);
+                bf_buf_append(&b, "}");
+            }
+        }
+    }
+    bf_buf_append(&b, "]}");
+    if (sd) LocalFree(sd);
+    int32_t rc = bf_copy_out(&b, out, out_cap);
+    bf_buf_free(&b);
+    return rc;
+}
+
+int32_t bloodfiles_security_set_owner(const uint8_t *path, size_t plen, const uint8_t *sid, size_t slen) {
+    wchar_t *wpath = bf_utf8_to_wide(path, plen);
+    wchar_t *wsid = bf_utf8_to_wide(sid, slen);
+    if (!wpath || !wsid) { free(wpath); free(wsid); return 1; }
+    PSID psid = NULL;
+    if (!ConvertStringSidToSidW(wsid, &psid)) { free(wpath); free(wsid); return 1; }
+    wchar_t *longp = bf_long_wide(wpath);
+    free(wpath);
+    free(wsid);
+    DWORD err = longp ? SetNamedSecurityInfoW(longp, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, psid, NULL, NULL, NULL) : 1;
+    free(longp);
+    LocalFree(psid);
+    return err == ERROR_SUCCESS ? 0 : 1;
+}
+
+int32_t bloodfiles_security_add_ace(const uint8_t *path, size_t plen, const uint8_t *sid, size_t slen, int32_t allow) {
+    wchar_t *wpath = bf_utf8_to_wide(path, plen);
+    wchar_t *wsid = bf_utf8_to_wide(sid, slen);
+    if (!wpath || !wsid) { free(wpath); free(wsid); return 1; }
+    PSID psid = NULL;
+    if (!ConvertStringSidToSidW(wsid, &psid)) { free(wpath); free(wsid); return 1; }
+    free(wsid);
+    wchar_t *longp = bf_long_wide(wpath);
+    free(wpath);
+    if (!longp) { LocalFree(psid); return 1; }
+    PACL dacl = NULL;
+    PSECURITY_DESCRIPTOR sd = NULL;
+    DWORD err = GetNamedSecurityInfoW(longp, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &dacl, NULL, &sd);
+    if (err != ERROR_SUCCESS) { free(longp); LocalFree(psid); return 1; }
+    EXPLICIT_ACCESS_W ea;
+    memset(&ea, 0, sizeof ea);
+    ea.grfAccessPermissions = FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE;
+    ea.grfAccessMode = allow ? GRANT_ACCESS : DENY_ACCESS;
+    ea.grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+    ea.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+    ea.Trustee.TrusteeType = TRUSTEE_IS_USER;
+    ea.Trustee.ptstrName = (LPWSTR)psid;
+    PACL new_acl = NULL;
+    err = SetEntriesInAclW(1, &ea, dacl, &new_acl);
+    if (err == ERROR_SUCCESS) {
+        err = SetNamedSecurityInfoW(longp, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, new_acl, NULL);
+    }
+    if (new_acl) LocalFree(new_acl);
+    if (sd) LocalFree(sd);
+    LocalFree(psid);
+    free(longp);
+    return err == ERROR_SUCCESS ? 0 : 1;
+}
+
+int32_t bloodfiles_security_remove_ace(const uint8_t *path, size_t plen, uint32_t index) {
+    wchar_t *wpath = bf_utf8_to_wide(path, plen);
+    if (!wpath) return 1;
+    wchar_t *longp = bf_long_wide(wpath);
+    free(wpath);
+    if (!longp) return 1;
+    PACL dacl = NULL;
+    PSECURITY_DESCRIPTOR sd = NULL;
+    DWORD err = GetNamedSecurityInfoW(longp, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &dacl, NULL, &sd);
+    if (err != ERROR_SUCCESS || !dacl) { free(longp); if (sd) LocalFree(sd); return 1; }
+    ACL_SIZE_INFORMATION asi;
+    if (!GetAclInformation(dacl, &asi, sizeof asi, AclSizeInformation) || index >= asi.AceCount) {
+        free(longp);
+        if (sd) LocalFree(sd);
+        return 1;
+    }
+    PACL new_acl = (PACL)LocalAlloc(LPTR, dacl->AclSize);
+    if (!new_acl) { free(longp); if (sd) LocalFree(sd); return 1; }
+    InitializeAcl(new_acl, dacl->AclSize, dacl->AclRevision);
+    for (DWORD i = 0; i < asi.AceCount; i++) {
+        if (i == index) continue;
+        LPVOID ace = NULL;
+        if (!GetAce(dacl, i, &ace)) continue;
+        ACE_HEADER *hdr = (ACE_HEADER *)ace;
+        AddAce(new_acl, dacl->AclRevision, MAXDWORD, ace, hdr->AceSize);
+    }
+    err = SetNamedSecurityInfoW(longp, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, new_acl, NULL);
+    LocalFree(new_acl);
+    if (sd) LocalFree(sd);
+    free(longp);
+    return err == ERROR_SUCCESS ? 0 : 1;
+}
+
+// ---------------------------------------------------------------------------
+// Authenticode signatures
+// ---------------------------------------------------------------------------
+
+static const char *bf_signature_status(LONG status) {
+    if (status == ERROR_SUCCESS) return "Valid";
+    if (status == TRUST_E_NOSIGNATURE || status == TRUST_E_SUBJECT_FORM_UNKNOWN || status == TRUST_E_PROVIDER_UNKNOWN) return "NotSigned";
+    if (status == TRUST_E_BAD_DIGEST) return "Invalid";
+    if (status == CERT_E_EXPIRED) return "Expired";
+    if (status == CERT_E_UNTRUSTEDROOT) return "Unknown";
+    if (status == CERT_E_REVOKED) return "Revoked";
+    if (status == TRUST_E_EXPLICIT_DISTRUST) return "Distrusted";
+    if (status == CERT_E_WRONG_USAGE) return "Invalid";
+    return "Invalid";
+}
+
+static const char *bf_signature_message(const char *status) {
+    if (strcmp(status, "Valid") == 0) return "The signature is valid.";
+    if (strcmp(status, "NotSigned") == 0) return "The file is not digitally signed.";
+    if (strcmp(status, "Expired") == 0) return "The signature certificate has expired.";
+    if (strcmp(status, "Revoked") == 0) return "The signature certificate has been revoked.";
+    if (strcmp(status, "Unknown") == 0) return "The signature could not be verified.";
+    if (strcmp(status, "Distrusted") == 0) return "The signature is explicitly distrusted.";
+    return "The signature is invalid.";
+}
+
+int32_t bloodfiles_signature_info(const uint8_t *path, size_t plen, uint8_t *out, size_t out_cap) {
+    if (!path || plen == 0) return 0;
+    wchar_t *wpath = bf_utf8_to_wide(path, plen);
+    if (!wpath) return 0;
+    WINTRUST_FILE_INFO file_info;
+    memset(&file_info, 0, sizeof file_info);
+    file_info.cbStruct = sizeof file_info;
+    file_info.pcwszFilePath = wpath;
+    WINTRUST_DATA wd;
+    memset(&wd, 0, sizeof wd);
+    wd.cbStruct = sizeof wd;
+    wd.dwUIChoice = WTD_UI_NONE;
+    wd.fdwRevocationChecks = WTD_REVOKE_NONE;
+    wd.dwUnionChoice = WTD_CHOICE_FILE;
+    wd.pFile = &file_info;
+    wd.dwStateAction = WTD_STATEACTION_VERIFY;
+    wd.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
+    GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    LONG status = WinVerifyTrust(NULL, &action, &wd);
+    const char *status_s = bf_signature_status(status);
+    wchar_t signer[512];
+    wchar_t issuer[512];
+    signer[0] = 0;
+    issuer[0] = 0;
+    int64_t timestamp = 0;
+    if (strcmp(status_s, "NotSigned") != 0) {
+        HCERTSTORE hStore = NULL;
+        HCRYPTMSG hMsg = NULL;
+        DWORD enc = 0, content_type = 0, format = 0;
+        if (CryptQueryObject(CERT_QUERY_OBJECT_FILE, wpath,
+                             CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED | CERT_QUERY_CONTENT_FLAG_PKCS7_UNSIGNED,
+                             CERT_QUERY_FORMAT_FLAG_BINARY, 0,
+                             &enc, &content_type, &format, &hStore, &hMsg, NULL)) {
+            PCCERT_CONTEXT cert = NULL;
+            if (hMsg) {
+                DWORD size = 0;
+                CryptMsgGetParam(hMsg, CMSG_SIGNER_INFO_PARAM, 0, NULL, &size);
+                if (size > 0) {
+                    PCMSG_SIGNER_INFO si = (PCMSG_SIGNER_INFO)malloc(size);
+                    if (si && CryptMsgGetParam(hMsg, CMSG_SIGNER_INFO_PARAM, 0, si, &size)) {
+                        CERT_INFO ci;
+                        memset(&ci, 0, sizeof ci);
+                        ci.Issuer = si->Issuer;
+                        ci.SerialNumber = si->SerialNumber;
+                        if (hStore) cert = CertFindCertificateInStore(hStore, X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, 0, CERT_FIND_SUBJECT_CERT, &ci, NULL);
+                    }
+                    free(si);
+                }
+            }
+            if (!cert && hStore) cert = CertEnumCertificatesInStore(hStore, NULL);
+            if (cert) {
+                CertGetNameStringW(cert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, NULL, signer, 512);
+                CertGetNameStringW(cert, CERT_NAME_SIMPLE_DISPLAY_TYPE, CERT_NAME_ISSUER_FLAG, NULL, issuer, 512);
+            }
+            if (hStore) CertCloseStore(hStore, 0);
+            if (hMsg) CryptMsgClose(hMsg);
+        }
+    }
+    wd.dwStateAction = WTD_STATEACTION_CLOSE;
+    WinVerifyTrust(NULL, &action, &wd);
+    free(wpath);
+    bf_buf b;
+    bf_buf_init(&b);
+    bf_buf_append(&b, "{");
+    bf_buf_key_str(&b, "status", status_s);
+    bf_buf_append(&b, ",");
+    bf_buf_key_wide(&b, "signer", signer);
+    bf_buf_append(&b, ",");
+    bf_buf_key_wide(&b, "issuer", issuer);
+    bf_buf_append(&b, ",");
+    bf_buf_key_i64(&b, "timestamp", timestamp);
+    bf_buf_append(&b, ",");
+    bf_buf_key_str(&b, "message", bf_signature_message(status_s));
+    bf_buf_append(&b, "}");
+    int32_t rc = bf_copy_out(&b, out, out_cap);
+    bf_buf_free(&b);
+    return rc;
+}
+
+// ---------------------------------------------------------------------------
+// File icons
+// ---------------------------------------------------------------------------
+
+int32_t bloodfiles_file_icon(const uint8_t *path, size_t plen, uint32_t size, uint8_t *out, size_t out_cap, int32_t *out_w, int32_t *out_h) {
+    if (!path || plen == 0 || size == 0) return 1;
+    if (size > 256) size = 256;
+    wchar_t *wpath = bf_utf8_to_wide(path, plen);
+    if (!wpath) return 1;
+    HICON icon = NULL;
+    UINT icon_id = 0;
+    if (PrivateExtractIconsW(wpath, 0, (int)size, (int)size, &icon, &icon_id, 1, 0) == 0 || !icon) {
+        SHFILEINFOW sfi;
+        memset(&sfi, 0, sizeof sfi);
+        DWORD flags = SHGFI_ICON | (size <= 16 ? SHGFI_SMALLICON : SHGFI_LARGEICON);
+        if (SHGetFileInfoW(wpath, 0, &sfi, sizeof sfi, flags)) icon = sfi.hIcon;
+    }
+    if (!icon) {
+        SHFILEINFOW sfi;
+        memset(&sfi, 0, sizeof sfi);
+        if (SHGetFileInfoW(L"*", FILE_ATTRIBUTE_NORMAL, &sfi, sizeof sfi, SHGFI_ICON | SHGFI_USEFILEATTRIBUTES | SHGFI_LARGEICON)) icon = sfi.hIcon;
+    }
+    free(wpath);
+    if (!icon) return 1;
+    uint64_t need = (uint64_t)size * (uint64_t)size * 4;
+    if (need > out_cap) { DestroyIcon(icon); return 1; }
+    BITMAPINFO bmi;
+    memset(&bmi, 0, sizeof bmi);
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = (LONG)size;
+    bmi.bmiHeader.biHeight = -(LONG)size;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    HDC screen = GetDC(NULL);
+    HDC mem = CreateCompatibleDC(screen);
+    void *bits = NULL;
+    HBITMAP dib = CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+    int32_t rc = 1;
+    if (dib && bits) {
+        HGDIOBJ old = SelectObject(mem, dib);
+        memset(bits, 0, (size_t)need);
+        DrawIconEx(mem, 0, 0, icon, (int)size, (int)size, 0, NULL, DI_NORMAL);
+        const uint8_t *src = (const uint8_t *)bits;
+        int any_alpha = 0;
+        for (uint64_t i = 0; i < (uint64_t)size * size; i++) {
+            if (src[i * 4 + 3] != 0) { any_alpha = 1; break; }
+        }
+        for (uint64_t i = 0; i < (uint64_t)size * size; i++) {
+            uint8_t b = src[i * 4 + 0];
+            uint8_t g = src[i * 4 + 1];
+            uint8_t r = src[i * 4 + 2];
+            uint8_t a = src[i * 4 + 3];
+            if (!any_alpha) a = (r || g || b) ? 255 : 0;
+            out[i * 4 + 0] = r;
+            out[i * 4 + 1] = g;
+            out[i * 4 + 2] = b;
+            out[i * 4 + 3] = a;
+        }
+        SelectObject(mem, old);
+        if (out_w) *out_w = (int32_t)size;
+        if (out_h) *out_h = (int32_t)size;
+        rc = 0;
+    }
+    if (dib) DeleteObject(dib);
+    if (mem) DeleteDC(mem);
+    if (screen) ReleaseDC(NULL, screen);
+    DestroyIcon(icon);
+    return rc;
+}
+
+int32_t bloodfiles_set_wallpaper(const uint8_t *path, size_t plen) {
+    if (!path || plen == 0) return 1;
+    wchar_t *wpath = bf_utf8_to_wide(path, plen);
+    if (!wpath) return 1;
+    BOOL ok = SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, wpath, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
+    free(wpath);
+    return ok ? 0 : 1;
+}

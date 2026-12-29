@@ -1,0 +1,373 @@
+/// Media metadata parsing for audio/video previews: WAV, MP3 (ID3v2 + MPEG
+/// frame header), FLAC (STREAMINFO + Vorbis comments) and MP4/M4A/MOV
+/// (mvhd/tkhd atoms). Playback stays delegated to the system player.
+namespace files
+
+pub struct MediaInfo {
+    pub format: str = ""
+    pub codec: str = ""
+    pub duration_ms: i64 = 0
+    pub width: u32 = 0
+    pub height: u32 = 0
+    pub channels: u32 = 0
+    pub sample_rate: u32 = 0
+    pub bits: u32 = 0
+    pub bitrate_kbps: u32 = 0
+    pub title: str = ""
+    pub artist: str = ""
+    pub album: str = ""
+    pub message: str = ""
+}
+
+fn media_u16_le(b: [u8], at: u64) -> u32 {
+    if at + 2 > b.len() { return 0u32 }
+    b[at].to_u32() | (b[at + 1].to_u32() << 8)
+}
+
+fn media_u32_le(b: [u8], at: u64) -> u32 {
+    if at + 4 > b.len() { return 0u32 }
+    b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
+}
+
+fn media_u32_be(b: [u8], at: u64) -> u32 {
+    if at + 4 > b.len() { return 0u32 }
+    (b[at].to_u32() << 24) | (b[at + 1].to_u32() << 16) | (b[at + 2].to_u32() << 8) | b[at + 3].to_u32()
+}
+
+fn media_u64_be(b: [u8], at: u64) -> u64 {
+    (media_u32_be(b, at).to_u64() << 32) | media_u32_be(b, at + 4).to_u64()
+}
+
+fn media_starts(b: [u8], at: u64, s: str) -> bool {
+    let nb = std.bytes.of_str(s)
+    if at + nb.len() > b.len() { return false }
+    for i in 0..nb.len() {
+        if b[at + i] != nb[i] { return false }
+    }
+    true
+}
+
+pub fn format_duration_ms(ms: i64) -> str {
+    if ms <= 0 { return "0:00".clone() }
+    let total = ms / 1000
+    let h = total / 3600
+    let m = (total % 3600) / 60
+    let s = total % 60
+    let ss = if s < 10 { "0${s}" } else { "${s}" }
+    if h > 0 {
+        let mm = if m < 10 { "0${m}" } else { "${m}" }
+        "${h}:${mm}:${ss}"
+    } else {
+        "${m}:${ss}"
+    }
+}
+
+fn media_id3_text(payload: [u8]) -> str {
+    if payload.len() == 0 { return "".clone() }
+    let enc = payload[0]
+    let data = payload[1..payload.len()].to_vec()
+    let mut_text = "".clone()
+    if enc == 1 || enc == 2 {
+        if data.len() >= 2 && ((data[0] == 255 && data[1] == 254) || (data[0] == 254 && data[1] == 255)) {
+            mut_text = decode_utf16(data.view_of(), data[0] == 254)
+        } else {
+            let with_bom: Vec<u8> = Vec.new()
+            if enc == 2 { with_bom.push_byte(254); with_bom.push_byte(255) }
+            else { with_bom.push_byte(255); with_bom.push_byte(254) }
+            with_bom.push_bytes(data.view_of())
+            mut_text = decode_utf16(with_bom.view_of(), enc == 2)
+        }
+    } else if enc == 3 {
+        mut_text = std.text.from_utf8_lossy(data)
+    } else {
+        let out: Vec<u8> = Vec.new()
+        pdf_append_bytes(mut out, data.view_of())
+        mut_text = std.text.from_utf8_lossy(out)
+    }
+    // Drop trailing NUL/terminator characters.
+    while mut_text.len() > 0 {
+        let last = mut_text.byte(mut_text.len() - 1)
+        if last == 0 { mut_text = mut_text[0..(mut_text.len() - 1)].clone() } else { break }
+    }
+    std.text.trim(mut_text)
+}
+
+fn media_parse_id3(bytes: [u8], mut info: MediaInfo) -> u64 {
+    if bytes.len() < 10 || !media_starts(bytes, 0, "ID3") { return 0u64 }
+    let ver = bytes[3]
+    let flags = bytes[5]
+    let size = ((bytes[6] & 127).to_u64() << 21) | ((bytes[7] & 127).to_u64() << 14)
+        | ((bytes[8] & 127).to_u64() << 7) | (bytes[9] & 127).to_u64()
+    let tag_end = 10u64 + size
+    let limit = if tag_end > bytes.len() { bytes.len() } else { tag_end }
+    let mut_i = 10u64
+    if (flags & 0x40) != 0 && mut_i + 4 <= limit {
+        // Extended header: skip its declared size.
+        let ext = if ver >= 4 { ((bytes[mut_i] & 127).to_u64() << 21) | ((bytes[mut_i + 1] & 127).to_u64() << 14) | ((bytes[mut_i + 2] & 127).to_u64() << 7) | (bytes[mut_i + 3] & 127).to_u64() } else { media_u32_be(bytes, mut_i).to_u64() }
+        mut_i += ext
+    }
+    while mut_i + 10 <= limit {
+        if bytes[mut_i] == 0 { break }
+        let id = std.text.from_utf8_lossy(bytes[mut_i..mut_i + 4].to_vec())
+        let fsize = if ver >= 4 {
+            ((bytes[mut_i + 4] & 127).to_u64() << 21) | ((bytes[mut_i + 5] & 127).to_u64() << 14)
+                | ((bytes[mut_i + 6] & 127).to_u64() << 7) | (bytes[mut_i + 7] & 127).to_u64()
+        } else {
+            media_u32_be(bytes, mut_i + 4).to_u64()
+        }
+        let body = mut_i + 10
+        if fsize == 0 || body + fsize > limit { break }
+        let payload = bytes[body..body + fsize].to_vec()
+        if id == "TIT2" { info.title = media_id3_text(payload.view_of()) }
+        else if id == "TPE1" { info.artist = media_id3_text(payload.view_of()) }
+        else if id == "TALB" { info.album = media_id3_text(payload.view_of()) }
+        mut_i = body + fsize
+    }
+    limit
+}
+
+fn media_mp3_bitrate(version_bits: u32, layer_bits: u32, index: u32) -> u32 {
+    if index == 0 || index == 15 { return 0u32 }
+    if version_bits == 3 && layer_bits == 1 {
+        let t: [u32; 15] = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320]
+        return t[index.to_u64()]
+    }
+    if version_bits == 3 && layer_bits == 2 {
+        let t: [u32; 15] = [0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384]
+        return t[index.to_u64()]
+    }
+    if version_bits == 3 && layer_bits == 3 {
+        let t: [u32; 15] = [0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448]
+        return t[index.to_u64()]
+    }
+    if layer_bits == 1 {
+        let t: [u32; 15] = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160]
+        return t[index.to_u64()]
+    }
+    if layer_bits == 2 {
+        let t: [u32; 15] = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160]
+        return t[index.to_u64()]
+    }
+    let t: [u32; 15] = [0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256]
+    t[index.to_u64()]
+}
+
+fn media_parse_mp3(bytes: [u8], mut info: MediaInfo) -> bool {
+    let tag_end = media_parse_id3(bytes, mut info)
+    info.format = "MP3".clone()
+    info.codec = "MPEG audio".clone()
+    let i = tag_end
+    while i + 4 <= bytes.len() {
+        if bytes[i] == 255 && (bytes[i + 1] & 0xE0) == 0xE0 {
+            let b1 = bytes[i + 1].to_u32()
+            let b2 = bytes[i + 2].to_u32()
+            let b3 = bytes[i + 3].to_u32()
+            let version_bits = (b1 >> 3) & 3
+            let layer_bits = (b1 >> 1) & 3
+            let bitrate_index = (b2 >> 4) & 15
+            let rate_index = (b2 >> 2) & 3
+            if version_bits != 1 && layer_bits != 0 && bitrate_index != 0 && bitrate_index != 15 && rate_index != 3 {
+                let bitrate = media_mp3_bitrate(version_bits, layer_bits, bitrate_index)
+                let rates1: [u32; 3] = [44100, 48000, 32000]
+                let rates2: [u32; 3] = [22050, 24000, 16000]
+                let rates25: [u32; 3] = [11025, 12000, 8000]
+                let rate = if version_bits == 3 { rates1[rate_index.to_u64()] }
+                    else if version_bits == 2 { rates2[rate_index.to_u64()] }
+                    else { rates25[rate_index.to_u64()] }
+                info.sample_rate = rate
+                info.bitrate_kbps = bitrate
+                info.channels = if ((b3 >> 6) & 3) == 3 { 1u32 } else { 2u32 }
+                if version_bits != 3 { info.codec = "MPEG-2 audio".clone() }
+                let audio_bytes = bytes.len() - i
+                if bitrate > 0 {
+                    info.duration_ms = (audio_bytes * 8 / (bitrate.to_u64() * 1000) * 1000).to_i64()
+                }
+                return true
+            }
+        }
+        i += 1
+    }
+    info.message = "MP3 audio".clone()
+    true
+}
+
+fn media_parse_wav(bytes: [u8], mut info: MediaInfo) -> bool {
+    if bytes.len() < 12 || !media_starts(bytes, 0, "RIFF") || !media_starts(bytes, 8, "WAVE") { return false }
+    info.format = "WAV".clone()
+    info.codec = "PCM".clone()
+    let byte_rate = 0u32
+    let data_size = 0u64
+    let mut_i = 12u64
+    while mut_i + 8 <= bytes.len() {
+        let id = std.text.from_utf8_lossy(bytes[mut_i..mut_i + 4].to_vec())
+        let size = media_u32_le(bytes, mut_i + 4).to_u64()
+        let body = mut_i + 8
+        if id == "fmt " && body + 16 <= bytes.len() {
+            let fmt = media_u16_le(bytes, body)
+            info.channels = media_u16_le(bytes, body + 2)
+            info.sample_rate = media_u32_le(bytes, body + 4)
+            byte_rate = media_u32_le(bytes, body + 8)
+            info.bits = media_u16_le(bytes, body + 14)
+            if fmt == 3 { info.codec = "IEEE float".clone() }
+            else if fmt == 0xFFFE { info.codec = "Extensible PCM".clone() }
+            if byte_rate > 0 { info.bitrate_kbps = byte_rate * 8 / 1000 }
+        } else if id == "data" {
+            let avail = bytes.len() - body
+            data_size = if size == 0 || size > avail { avail } else { size }
+            break
+        }
+        let step = size + (size & 1)
+        if step == 0 { break }
+        mut_i = body + step
+    }
+    if byte_rate > 0 && data_size > 0 {
+        info.duration_ms = (data_size * 1000 / byte_rate.to_u64()).to_i64()
+    }
+    true
+}
+
+fn media_parse_flac(bytes: [u8], mut info: MediaInfo) -> bool {
+    if bytes.len() < 8 || !media_starts(bytes, 0, "fLaC") { return false }
+    info.format = "FLAC".clone()
+    info.codec = "FLAC".clone()
+    let mut_pos = 4u64
+    let mut_last = false
+    while mut_pos + 4 <= bytes.len() && !mut_last {
+        let header = bytes[mut_pos]
+        mut_last = (header & 0x80) != 0
+        let btype = header & 0x7F
+        let bsize = (bytes[mut_pos + 1].to_u64() << 16) | (bytes[mut_pos + 2].to_u64() << 8) | bytes[mut_pos + 3].to_u64()
+        let body = mut_pos + 4
+        if body + bsize > bytes.len() { break }
+        if btype == 0 && bsize >= 34 {
+            let d = body
+            let sr = (bytes[d + 10].to_u32() << 12) | (bytes[d + 11].to_u32() << 4) | (bytes[d + 12].to_u32() >> 4)
+            info.sample_rate = sr
+            info.channels = ((bytes[d + 12] >> 1) & 7).to_u32() + 1
+            info.bits = (((bytes[d + 12] & 1).to_u32()) << 4 | (bytes[d + 13].to_u32() >> 4)) + 1
+            let total = ((bytes[d + 13] & 15).to_u64() << 32) | (bytes[d + 14].to_u64() << 24)
+                | (bytes[d + 15].to_u64() << 16) | (bytes[d + 16].to_u64() << 8) | bytes[d + 17].to_u64()
+            if sr > 0 {
+                info.duration_ms = (total * 1000 / sr.to_u64()).to_i64()
+            }
+        } else if btype == 4 && bsize >= 8 {
+            let mut_i = body
+            let end = body + bsize
+            let vendor_len = media_u32_le(bytes, mut_i).to_u64()
+            mut_i += 4 + vendor_len
+            if mut_i + 4 <= end {
+                let count = media_u32_le(bytes, mut_i).to_u64()
+                mut_i += 4
+                for _ in 0..count {
+                    if mut_i + 4 > end { break }
+                    let len = media_u32_le(bytes, mut_i).to_u64()
+                    mut_i += 4
+                    if mut_i + len > end { break }
+                    let comment = std.text.from_utf8_lossy(bytes[mut_i..mut_i + len].to_vec())
+                    mut_i += len
+                    let eq = std.text.find_sub_in(comment.clone(), 0, comment.len(), "=")
+                    match eq {
+                        .Some(p) => {
+                            let key = ascii_upper(comment[0..p].clone())
+                            let val = comment[(p + 1)..comment.len()].clone()
+                            if key == "TITLE" { info.title = val }
+                            else if key == "ARTIST" { info.artist = val }
+                            else if key == "ALBUM" { info.album = val }
+                        },
+                        .None => {},
+                    }
+                }
+            }
+        }
+        mut_pos = body + bsize
+    }
+    if info.duration_ms > 0 {
+        info.bitrate_kbps = ((bytes.len() * 8) / info.duration_ms.to_u64()).to_u32()
+    }
+    true
+}
+
+fn media_parse_mp4(bytes: [u8], mut info: MediaInfo) -> bool {
+    if bytes.len() < 12 || !media_starts(bytes, 4, "ftyp") { return false }
+    let brand = std.text.from_utf8_lossy(bytes[8..12].to_vec())
+    info.format = if brand == "qt  " { "MOV".clone() } else if brand == "M4A " { "M4A".clone() } else { "MP4".clone() }
+    info.codec = brand.clone()
+    let mv = pdf_find(bytes, 0, std.bytes.of_str("mvhd").view_of())
+    match mv {
+        .Some(p) => {
+            if p + 24 <= bytes.len() {
+                let ver = bytes[p + 4]
+                let timescale = if ver == 1 { media_u32_be(bytes, p + 24) } else { media_u32_be(bytes, p + 16) }
+                let duration = if ver == 1 { media_u64_be(bytes, p + 28) } else { media_u32_be(bytes, p + 20).to_u64() }
+                if timescale > 0 {
+                    info.duration_ms = ((duration * 1000) / timescale.to_u64()).to_i64()
+                }
+            }
+        },
+        .None => {},
+    }
+    let mut_pos = 0u64
+    let mut_w = 0u32
+    let mut_h = 0u32
+    while mut_pos < bytes.len() {
+        let found = pdf_find(bytes, mut_pos, std.bytes.of_str("tkhd").view_of())
+        let p = match found { .Some(v) => v, .None => break }
+        mut_pos = p + 4
+        if p >= 4 {
+            let box_start = p - 4
+            let box_size = media_u32_be(bytes, box_start).to_u64()
+            if box_size >= 92 && box_start + box_size <= bytes.len() {
+                let end = box_start + box_size
+                let wf = media_u32_be(bytes, end - 8)
+                let hf = media_u32_be(bytes, end - 4)
+                let w = wf >> 16
+                let h = hf >> 16
+                if w > mut_w { mut_w = w }
+                if h > mut_h { mut_h = h }
+            }
+        }
+    }
+    info.width = mut_w
+    info.height = mut_h
+    true
+}
+
+pub fn parse_media_info(bytes: [u8], name: str) -> MediaInfo {
+    let info = MediaInfo {}
+    if media_parse_wav(bytes, mut info) { return info }
+    if media_starts(bytes, 0, "fLaC") && media_parse_flac(bytes, mut info) { return info }
+    if media_starts(bytes, 4, "ftyp") && media_parse_mp4(bytes, mut info) { return info }
+    if media_starts(bytes, 0, "OggS") {
+        info.format = "OGG".clone()
+        info.codec = "Ogg".clone()
+        return info
+    }
+    if media_starts(bytes, 0, "ID3") || extension_lower(name.clone()) == ".mp3" {
+        if media_parse_mp3(bytes, mut info) { return info }
+    }
+    // Try MPEG sync even without ID3 for raw MP3 files.
+    if extension_lower(name.clone()) == ".mp3" {
+        if media_parse_mp3(bytes, mut info) { return info }
+    }
+    if extension_lower(name.clone()) == ".wav" || extension_lower(name.clone()) == ".wave" {
+        if media_parse_wav(bytes, mut info) { return info }
+    }
+    info.format = extension_lower(name.clone())
+    if info.format.len() > 1 { info.format = info.format[1..info.format.len()].clone() }
+    info
+}
+
+pub fn media_summary(info: MediaInfo) -> str {
+    let mut_s = if info.width > 0 && info.height > 0 {
+        "${info.format} ${info.width} x ${info.height}".clone()
+    } else {
+        info.format.clone()
+    }
+    if info.duration_ms > 0 {
+        mut_s = "${mut_s} - ${format_duration_ms(info.duration_ms)}"
+    }
+    if info.bitrate_kbps > 0 && (info.width == 0 || info.height == 0) {
+        mut_s = "${mut_s}, ${info.bitrate_kbps} kbps"
+    }
+    mut_s
+}

@@ -1,0 +1,494 @@
+/// Action registry mirroring `src/Files.App/Actions/**`: codes, labels,
+/// categories, default shortcuts, enablement rules, key binding matching and
+/// the command palette search.
+namespace files
+
+pub struct ActionContext {
+    pub selection_count: u64 = 0
+    pub folder_count: u64 = 0
+    pub file_count: u64 = 0
+    pub has_clipboard: bool = false
+    pub can_paste: bool = true
+    pub is_recycle_bin: bool = false
+    pub is_home: bool = false
+    pub is_drive: bool = false
+    pub is_archive: bool = false
+    pub is_git_repo: bool = false
+    pub has_folder_selected: bool = false
+    pub has_file_selected: bool = false
+    pub has_image_selected: bool = false
+    pub selected_is_single: bool = false
+    pub selected_is_shortcut: bool = false
+    pub selected_is_font: bool = false
+    pub selected_is_certificate: bool = false
+    pub selected_is_inf: bool = false
+    pub can_undo: bool = false
+    pub can_redo: bool = false
+    pub can_go_back: bool = false
+    pub can_go_forward: bool = false
+    pub has_closed_tabs: bool = false
+    pub has_other_tabs: bool = false
+    pub has_tabs_left: bool = false
+    pub has_tabs_right: bool = false
+    pub can_extract: bool = false
+    pub can_compress: bool = false
+    pub has_folder_alias: bool = false
+    pub is_sidebar_item: bool = false
+    pub is_shelf_item: bool = false
+    pub dual_pane: bool = false
+}
+
+fn a(code: str, label: str, cat: ActionCategory, shortcut: str, icon: str) -> ActionDef {
+    ActionDef {
+        code: code.clone(),
+        label: label.clone(),
+        category: cat,
+        shortcut: shortcut.clone(),
+        description: label.clone(),
+        icon: icon.clone(),
+    }
+}
+
+/// Every action exposed by the Files shell, grouped by category.
+pub fn all_actions() -> Vec<ActionDef> {
+    let out: Vec<ActionDef> = []
+    // FileSystem
+    out.push(a("CopyItem", "Copy", .FileSystem, "Ctrl+C", "copy"))
+    out.push(a("CutItem", "Cut", .FileSystem, "Ctrl+X", "cut"))
+    out.push(a("PasteItem", "Paste", .FileSystem, "Ctrl+V", "paste"))
+    out.push(a("PasteItemToSelection", "Paste into folder", .FileSystem, "", "paste"))
+    out.push(a("PasteItemAsShortcut", "Paste as shortcut", .FileSystem, "", "shortcut"))
+    out.push(a("CopyItemFromHome", "Copy", .FileSystem, "Ctrl+C", "copy"))
+    out.push(a("CopyItemFromSidebar", "Copy", .FileSystem, "Ctrl+C", "copy"))
+    out.push(a("CopyItemFromShelf", "Copy from shelf", .FileSystem, "Ctrl+C", "copy"))
+    out.push(a("CutItemFromShelf", "Cut from shelf", .FileSystem, "Ctrl+X", "cut"))
+    out.push(a("DeleteItemFromShelf", "Remove from shelf", .FileSystem, "Delete", "delete"))
+    out.push(a("DeleteItem", "Delete", .FileSystem, "Delete", "delete"))
+    out.push(a("DeleteItemPermanently", "Delete permanently", .FileSystem, "Shift+Delete", "delete"))
+    out.push(a("Rename", "Rename", .FileSystem, "F2", "rename"))
+    out.push(a("CreateFolder", "New folder", .FileSystem, "Ctrl+Shift+N", "folder-new"))
+    out.push(a("CreateFile", "New file", .FileSystem, "Ctrl+Alt+N", "file-new"))
+    out.push(a("AddItem", "Add item", .FileSystem, "Ctrl+Shift+I", "plus"))
+    out.push(a("CreateShortcut", "Create shortcut", .FileSystem, "", "shortcut"))
+    out.push(a("CreateShortcutFromDialog", "Create shortcut...", .FileSystem, "", "shortcut"))
+    out.push(a("CreateFolderWithSelection", "Create folder with selection", .FileSystem, "", "folder-new"))
+    out.push(a("CreateAlternateDataStream", "Create alternate data stream", .FileSystem, "", "stream"))
+    out.push(a("CopyPath", "Copy path", .FileSystem, "Ctrl+Shift+C", "copy-path"))
+    out.push(a("CopyPathWithQuotes", "Copy path with quotes", .FileSystem, "", "copy-path"))
+    out.push(a("CopyItemPath", "Copy item path", .FileSystem, "Ctrl+Shift+C", "copy-path"))
+    out.push(a("CopyItemPathWithQuotes", "Copy item path with quotes", .FileSystem, "", "copy-path"))
+    out.push(a("ShareItem", "Share", .FileSystem, "", "share"))
+    out.push(a("OpenFileLocation", "Open file location", .FileSystem, "", "location"))
+    out.push(a("OpenProperties", "Properties", .FileSystem, "Alt+Enter", "properties"))
+    out.push(a("OpenClassicProperties", "Properties (classic)", .FileSystem, "", "properties"))
+    out.push(a("CalculateFolderSize", "Calculate folder size", .FileSystem, "", "calculator"))
+    out.push(a("FlattenFolder", "Flatten folder", .FileSystem, "", "flatten"))
+    out.push(a("CreateAlternateDataStream", "Create alternate data stream", .FileSystem, "", "stream"))
+    out.push(a("EmptyRecycleBin", "Empty Recycle Bin", .FileSystem, "", "recycle"))
+    out.push(a("RestoreRecycleBin", "Restore", .FileSystem, "", "restore"))
+    out.push(a("RestoreAllRecycleBin", "Restore all", .FileSystem, "", "restore"))
+    out.push(a("FormatDrive", "Format drive", .FileSystem, "", "drive"))
+    out.push(a("FormatDriveFromHome", "Format drive", .FileSystem, "", "drive"))
+    out.push(a("FormatDriveFromSidebar", "Format drive", .FileSystem, "", "drive"))
+    out.push(a("PinFolderToSidebar", "Pin to sidebar", .FileSystem, "", "pin"))
+    out.push(a("UnpinFolderToSidebar", "Unpin from sidebar", .FileSystem, "", "unpin"))
+    out.push(a("PinToStart", "Pin to Start", .FileSystem, "", "pin"))
+    out.push(a("UnpinFromStart", "Unpin from Start", .FileSystem, "", "unpin"))
+    out.push(a("OpenInIDE", "Open in IDE", .FileSystem, "", "code"))
+    out.push(a("OpenRepoInIDE", "Open repository in IDE", .FileSystem, "", "code"))
+    out.push(a("OpenTerminal", "Open in Terminal", .FileSystem, "Ctrl+Alt+T", "terminal"))
+    out.push(a("OpenTerminalAsAdmin", "Open in Terminal as administrator", .FileSystem, "", "terminal"))
+    out.push(a("OpenTerminalFromHome", "Open in Terminal", .FileSystem, "", "terminal"))
+    out.push(a("OpenTerminalFromSidebar", "Open in Terminal", .FileSystem, "", "terminal"))
+    out.push(a("OpenStorageSense", "Storage Sense", .FileSystem, "", "storage"))
+    out.push(a("OpenStorageSenseFromHome", "Storage Sense", .FileSystem, "", "storage"))
+    out.push(a("OpenStorageSenseFromSidebar", "Storage Sense", .FileSystem, "", "storage"))
+    out.push(a("RefreshItems", "Refresh", .FileSystem, "F5", "refresh"))
+    out.push(a("EditPath", "Edit path", .FileSystem, "Ctrl+L", "edit"))
+    out.push(a("Search", "Search", .FileSystem, "Ctrl+F", "search"))
+    out.push(a("EditInNotepad", "Edit in Notepad", .FileSystem, "", "edit"))
+    out.push(a("InstallFont", "Install font", .FileSystem, "", "install"))
+    out.push(a("InstallInfDriver", "Install driver", .FileSystem, "", "install"))
+    out.push(a("InstallCertificate", "Install certificate", .FileSystem, "", "install"))
+    out.push(a("LaunchPreviewPopup", "Preview in popup", .FileSystem, "", "preview"))
+
+    // Open
+    out.push(a("OpenItem", "Open", .Open, "Enter", "open"))
+    out.push(a("OpenInNewTab", "Open in new tab", .Open, "", "tab"))
+    out.push(a("OpenInNewWindow", "Open in new window", .Open, "Ctrl+N", "window"))
+    out.push(a("OpenInNewPane", "Open in new pane", .Open, "", "pane"))
+    out.push(a("OpenInOtherPane", "Open in other pane", .Open, "", "pane"))
+    out.push(a("OpenInNewTabFromHome", "Open in new tab", .Open, "", "tab"))
+    out.push(a("OpenInNewTabFromSidebar", "Open in new tab", .Open, "", "tab"))
+    out.push(a("OpenInNewWindowFromHome", "Open in new window", .Open, "", "window"))
+    out.push(a("OpenInNewWindowFromSidebar", "Open in new window", .Open, "", "window"))
+    out.push(a("OpenInNewPaneFromHome", "Open in new pane", .Open, "", "pane"))
+    out.push(a("OpenInNewPaneFromSidebar", "Open in new pane", .Open, "", "pane"))
+    out.push(a("OpenInOtherPaneFromHome", "Open in other pane", .Open, "", "pane"))
+    out.push(a("OpenInOtherPaneFromSidebar", "Open in other pane", .Open, "", "pane"))
+    out.push(a("OpenCurrentFolderInOtherPane", "Open current folder in other pane", .Open, "", "pane"))
+    out.push(a("RunAsAdmin", "Run as administrator", .Run, "", "shield"))
+    out.push(a("RunAsAnotherUser", "Run as another user", .Run, "", "user"))
+    out.push(a("RunWithPowershell", "Run with PowerShell", .Run, "", "terminal"))
+
+    // Archive
+    out.push(a("CompressIntoZip", "Compress to ZIP", .Archive, "", "zip"))
+    out.push(a("CompressIntoSevenZip", "Compress to 7z", .Archive, "", "zip"))
+    out.push(a("CompressIntoArchive", "Compress...", .Archive, "", "zip"))
+    out.push(a("DecompressArchiveToChildFolder", "Extract here", .Archive, "", "extract"))
+    out.push(a("CompressIntoZip", "Compress to ZIP", .Archive, "", "zip"))
+
+    // Selection
+    out.push(a("SelectAll", "Select all", .Selection, "Ctrl+A", "select-all"))
+    out.push(a("InvertSelection", "Invert selection", .Selection, "", "invert"))
+    out.push(a("ClearSelection", "Clear selection", .Selection, "Esc", "clear"))
+    out.push(a("ToggleSelect", "Toggle selection", .Selection, "Ctrl+Space", "select"))
+
+    // Layout / Display / Sorting / Grouping
+    out.push(a("Layout", "Layout", .Layout, "", "layout"))
+    out.push(a("Sort", "Sort by", .Sorting, "", "sort"))
+    out.push(a("SortFoldersFirst", "Folders first", .Sorting, "", "sort"))
+    out.push(a("SortFilesFirst", "Files first", .Sorting, "", "sort"))
+    out.push(a("SortFilesAndFoldersTogether", "Files and folders together", .Sorting, "", "sort"))
+    out.push(a("Group", "Group by", .Grouping, "", "group"))
+    out.push(a("CustomizeColumns", "Choose columns", .Display, "", "columns"))
+    out.push(a("AutoFitColumns", "Fit columns", .Display, "", "columns"))
+    out.push(a("ToggleDetailsPane", "Details pane", .Display, "", "pane"))
+    out.push(a("TogglePreviewPane", "Preview pane", .Display, "", "preview"))
+    out.push(a("ToggleInfoPane", "Info pane", .Display, "Ctrl+Shift+I", "info"))
+    out.push(a("ToggleShelfPane", "Shelf pane", .Display, "", "shelf"))
+    out.push(a("ToggleSidebar", "Navigation pane", .Display, "Ctrl+Shift+B", "sidebar"))
+    out.push(a("ToggleToolbar", "Toolbar", .Display, "", "toolbar"))
+    out.push(a("ToggleDualPane", "Dual pane", .DualPane, "", "dual-pane"))
+    out.push(a("ToggleFilterHeader", "Filter header", .Display, "", "filter"))
+    out.push(a("ToggleShowFileExtensions", "Show file extensions", .Display, "", "eye"))
+    out.push(a("ToggleShowHiddenItems", "Show hidden items", .Display, "", "eye"))
+    out.push(a("ToggleDotFilesSetting", "Show dot files", .Display, "", "eye"))
+    out.push(a("ToggleCompactOverlay", "Compact overlay", .Window, "", "pin"))
+    out.push(a("EnterCompactOverlay", "Enter compact overlay", .Window, "", "pin"))
+    out.push(a("ExitCompactOverlay", "Exit compact overlay", .Window, "", "pin"))
+    out.push(a("ToggleFullScreen", "Full screen", .Window, "F11", "fullscreen"))
+    out.push(a("CustomizeToolbar", "Customize toolbar", .Display, "", "toolbar"))
+
+    // Navigation / Tabs / Panes
+    out.push(a("NavigateBack", "Back", .Navigation, "Alt+Left", "back"))
+    out.push(a("NavigateForward", "Forward", .Navigation, "Alt+Right", "forward"))
+    out.push(a("NavigateUp", "Up", .Navigation, "Alt+Up", "up"))
+    out.push(a("NavigateHome", "Home", .Navigation, "Alt+Home", "home"))
+    out.push(a("NewTab", "New tab", .Navigation, "Ctrl+T", "tab-new"))
+    out.push(a("NewWindow", "New window", .Navigation, "Ctrl+N", "window"))
+    out.push(a("NextTab", "Next tab", .Navigation, "Ctrl+Tab", "tab"))
+    out.push(a("PreviousTab", "Previous tab", .Navigation, "Ctrl+Shift+Tab", "tab"))
+    out.push(a("CloseSelectedTab", "Close tab", .Navigation, "Ctrl+W", "tab-close"))
+    out.push(a("CloseActivePane", "Close pane", .Navigation, "Ctrl+Shift+W", "pane-close"))
+    out.push(a("CloseAllTabs", "Close all tabs", .Navigation, "", "tab-close"))
+    out.push(a("CloseOtherTabsSelected", "Close other tabs", .Navigation, "", "tab-close"))
+    out.push(a("CloseTabsToTheLeftSelected", "Close tabs to the left", .Navigation, "", "tab-close"))
+    out.push(a("CloseTabsToTheRightSelected", "Close tabs to the right", .Navigation, "", "tab-close"))
+    out.push(a("DuplicateSelectedTab", "Duplicate tab", .Navigation, "", "tab"))
+    out.push(a("ReopenClosedTab", "Reopen closed tab", .Navigation, "Ctrl+Shift+U", "tab"))
+    out.push(a("SplitPaneHorizontally", "Split pane horizontally", .DualPane, "", "pane"))
+    out.push(a("SplitPaneVertically", "Split pane vertically", .DualPane, "", "pane"))
+    out.push(a("ArrangePanesHorizontally", "Arrange panes horizontally", .DualPane, "", "pane"))
+    out.push(a("ArrangePanesVertically", "Arrange panes vertically", .DualPane, "", "pane"))
+    out.push(a("GoToFolderAlias", "Go to folder alias", .Navigation, "", "folder"))
+
+    // Edit / undo / settings
+    out.push(a("Undo", "Undo", .Edit, "Ctrl+Z", "undo"))
+    out.push(a("Redo", "Redo", .Edit, "Ctrl+Y", "redo"))
+    out.push(a("OpenCommandPalette", "Command palette", .Edit, "Ctrl+Shift+P", "command"))
+    out.push(a("OpenSettings", "Settings", .Edit, "Ctrl+,", "settings"))
+    out.push(a("OpenSettingsFile", "Open settings file", .Edit, "", "settings"))
+    out.push(a("OpenLogFile", "Open log file", .Edit, "", "log"))
+    out.push(a("OpenLogFileLocation", "Open log file location", .Edit, "", "log"))
+    out.push(a("OpenReleaseNotes", "Release notes", .Edit, "", "info"))
+    out.push(a("OpenHelp", "Help", .Edit, "F1", "help"))
+
+    // Git
+    out.push(a("GitClone", "Clone repository...", .Git, "", "git"))
+    out.push(a("GitInit", "Initialize repository", .Git, "", "git"))
+    out.push(a("GitFetch", "Fetch", .Git, "", "git"))
+    out.push(a("GitPull", "Pull", .Git, "", "git"))
+    out.push(a("GitPush", "Push", .Git, "", "git"))
+    out.push(a("GitSync", "Sync", .Git, "", "git"))
+
+    // Theme
+    out.push(a("SetDarkTheme", "Dark theme", .Theme, "", "moon"))
+    out.push(a("SetLightTheme", "Light theme", .Theme, "", "sun"))
+    out.push(a("SetDefaultTheme", "System theme", .Theme, "", "theme"))
+    out.push(a("ToggleAppTheme", "Toggle theme", .Theme, "", "theme"))
+
+    // Tags
+    out.push(a("RemoveTags", "Remove tags", .Edit, "", "tag"))
+
+    // Media / Image / Install
+    out.push(a("RotateLeft", "Rotate left", .Image, "", "rotate-left"))
+    out.push(a("RotateRight", "Rotate right", .Image, "", "rotate-right"))
+    out.push(a("FlipHorizontal", "Flip horizontally", .Image, "", "flip-horizontal"))
+    out.push(a("FlipVertical", "Flip vertically", .Image, "", "flip-vertical"))
+    out.push(a("SetAsWallpaperBackground", "Set as desktop background", .Image, "", "image"))
+    out.push(a("SetAsSlideshowBackground", "Set as slideshow background", .Image, "", "image"))
+    out.push(a("SetAsLockscreenBackground", "Set as lock screen background", .Image, "", "image"))
+    out.push(a("SetAsAppBackground", "Set as app background", .Image, "", "image"))
+    out.push(a("PlayAll", "Play all", .Media, "", "play"))
+    out
+}
+
+/// Deduplicated action list (the registry above intentionally mirrors aliases).
+pub fn unique_actions() -> Vec<ActionDef> {
+    let out: Vec<ActionDef> = []
+    for act in all_actions() {
+        let exists = false
+        for e in out {
+            if e.code == act.code { exists = true; break }
+        }
+        if !exists { out.push(act.clone()) }
+    }
+    out
+}
+
+pub fn find_action(code: str) -> Option<ActionDef> {
+    for act in unique_actions() {
+        if act.code == code { return .Some(act.clone()) }
+    }
+    .None
+}
+
+pub fn action_label(code: str) -> str {
+    match find_action(code.clone()) {
+        .Some(act) => act.label.clone(),
+        .None => code.clone(),
+    }
+}
+
+pub fn actions_by_category(cat: ActionCategory) -> Vec<ActionDef> {
+    let out: Vec<ActionDef> = []
+    for act in unique_actions() {
+        if act.category == cat { out.push(act.clone()) }
+    }
+    out
+}
+
+pub fn action_category_label(cat: ActionCategory) -> str {
+    match cat {
+        .Unspecified => "Other".clone(),
+        .Archive => "Archive".clone(),
+        .Display => "Display".clone(),
+        .Edit => "Edit".clone(),
+        .FileSystem => "File system".clone(),
+        .Grouping => "Grouping".clone(),
+        .Git => "Git".clone(),
+        .Image => "Image".clone(),
+        .Install => "Install".clone(),
+        .Layout => "Layout".clone(),
+        .Media => "Media".clone(),
+        .Navigation => "Navigation".clone(),
+        .Create => "Create".clone(),
+        .Open => "Open".clone(),
+        .Run => "Run".clone(),
+        .Selection => "Selection".clone(),
+        .Show => "Show".clone(),
+        .Sorting => "Sorting".clone(),
+        .Start => "Start".clone(),
+        .Window => "Window".clone(),
+        .Theme => "Theme".clone(),
+        .DualPane => "Dual pane".clone(),
+    }
+}
+
+pub fn action_is_toggle(code: str) -> bool {
+    code.starts_with("Toggle") || code.starts_with("SortFolders") || code.starts_with("SortFiles")
+}
+
+/// Whether the action needs at least one selected item.
+pub fn action_requires_selection(code: str) -> bool {
+    match code {
+        "CopyItem" | "CutItem" | "DeleteItem" | "DeleteItemPermanently" | "Rename" | "CreateShortcut"
+        | "CreateFolderWithSelection" | "CreateAlternateDataStream" | "CopyPath" | "CopyPathWithQuotes"
+        | "CopyItemPath" | "CopyItemPathWithQuotes" | "ShareItem" | "OpenFileLocation" | "OpenProperties"
+        | "OpenClassicProperties" | "CalculateFolderSize" | "FlattenFolder" | "RestoreRecycleBin"
+        | "PinFolderToSidebar" | "UnpinFolderToSidebar" | "PinToStart" | "UnpinFromStart" | "OpenInIDE"
+        | "OpenItem" | "OpenInNewTab" | "OpenInNewWindow" | "OpenInNewPane" | "OpenInOtherPane"
+        | "OpenInNewTabFromHome" | "OpenInNewTabFromSidebar" | "OpenInNewWindowFromHome"
+        | "OpenInNewWindowFromSidebar" | "OpenInNewPaneFromHome" | "OpenInNewPaneFromSidebar"
+        | "OpenInOtherPaneFromHome" | "OpenInOtherPaneFromSidebar" | "RunAsAdmin" | "RunAsAnotherUser"
+        | "RunWithPowershell" | "CompressIntoZip" | "CompressIntoSevenZip" | "CompressIntoArchive"
+        | "DecompressArchiveToChildFolder" | "RotateLeft" | "RotateRight" | "FlipHorizontal" | "FlipVertical" | "SetAsWallpaperBackground"
+        | "SetAsSlideshowBackground" | "SetAsLockscreenBackground" | "SetAsAppBackground" | "InstallFont"
+        | "InstallInfDriver" | "InstallCertificate" | "PlayAll" | "LaunchPreviewPopup" | "EditInNotepad"
+        | "CopyItemFromHome" | "CopyItemFromSidebar" | "CopyItemFromShelf" | "CutItemFromShelf"
+        | "DeleteItemFromShelf" | "PasteItemToSelection" | "PasteItemAsShortcut" | "RemoveTags" => true,
+        _ => false,
+    }
+}
+
+/// Whether the action needs exactly one selected item.
+pub fn action_requires_single(code: str) -> bool {
+    match code {
+        "Rename" | "CreateShortcut" | "CopyItemPath" | "CopyItemPathWithQuotes" | "OpenFileLocation"
+        | "OpenProperties" | "OpenClassicProperties" | "CalculateFolderSize" | "FlattenFolder"
+        | "DecompressArchiveToChildFolder" | "RotateLeft" | "RotateRight" | "FlipHorizontal" | "FlipVertical" | "PlayAll" | "EditInNotepad"
+        | "LaunchPreviewPopup" | "SetAsWallpaperBackground" | "SetAsSlideshowBackground"
+        | "SetAsLockscreenBackground" | "SetAsAppBackground" | "InstallFont" | "InstallInfDriver"
+        | "InstallCertificate" | "RunAsAdmin" | "RunAsAnotherUser" | "RunWithPowershell" => true,
+        _ => false,
+    }
+}
+
+/// Evaluate enablement against the current shell context.
+pub fn action_enabled(code: str, ctx: ActionContext) -> bool {
+    if action_requires_single(code) && !ctx.selected_is_single { return false }
+    if action_requires_selection(code) && ctx.selection_count == 0 { return false }
+    match code {
+        "PasteItem" | "PasteItemAsShortcut" => ctx.has_clipboard && ctx.can_paste && !ctx.is_recycle_bin,
+        "PasteItemToSelection" => ctx.has_clipboard && ctx.can_paste && ctx.selected_is_single && ctx.has_folder_selected,
+        "CopyItem" | "CutItem" | "DeleteItem" | "DeleteItemPermanently" => ctx.selection_count > 0 && !ctx.is_recycle_bin,
+        "RestoreRecycleBin" => ctx.is_recycle_bin && ctx.selection_count > 0,
+        "RestoreAllRecycleBin" | "EmptyRecycleBin" => ctx.is_recycle_bin,
+        "Undo" => ctx.can_undo,
+        "Redo" => ctx.can_redo,
+        "NavigateBack" => ctx.can_go_back,
+        "NavigateForward" => ctx.can_go_forward,
+        "ReopenClosedTab" => ctx.has_closed_tabs,
+        "CloseOtherTabsSelected" => ctx.has_other_tabs,
+        "CloseTabsToTheLeftSelected" => ctx.has_tabs_left,
+        "CloseTabsToTheRightSelected" => ctx.has_tabs_right,
+        "OpenCurrentFolderInOtherPane" | "OpenInOtherPane" | "OpenInOtherPaneFromHome"
+        | "OpenInOtherPaneFromSidebar" | "CloseActivePane" => ctx.dual_pane,
+        "CompressIntoZip" | "CompressIntoSevenZip" | "CompressIntoArchive" => ctx.can_compress && ctx.selection_count > 0,
+        "DecompressArchiveToChildFolder" => ctx.can_extract,
+        "CreateFolderWithSelection" => ctx.selection_count > 0 && !ctx.is_recycle_bin,
+        "GitFetch" | "GitPull" | "GitPush" | "GitSync" => ctx.is_git_repo,
+        "GitInit" => !ctx.is_git_repo && ctx.is_home == false && ctx.is_drive == false,
+        "SetAsWallpaperBackground" | "SetAsSlideshowBackground" | "SetAsLockscreenBackground" => ctx.has_image_selected,
+        "InstallFont" => ctx.selected_is_font,
+        "InstallCertificate" => ctx.selected_is_certificate,
+        "InstallInfDriver" => ctx.selected_is_inf,
+        "RotateLeft" | "RotateRight" | "FlipHorizontal" | "FlipVertical" => ctx.has_image_selected,
+        "GoToFolderAlias" => ctx.has_folder_alias,
+        "FormatDrive" | "FormatDriveFromHome" | "FormatDriveFromSidebar" => ctx.is_drive,
+        "OpenRepoInIDE" => ctx.is_git_repo,
+        "PinFolderToSidebar" => ctx.has_folder_selected,
+        "UnpinFolderToSidebar" => ctx.is_sidebar_item,
+        "OpenTerminal" | "OpenTerminalAsAdmin" | "OpenTerminalFromHome" | "OpenTerminalFromSidebar" => !ctx.is_recycle_bin,
+        "OpenStorageSense" | "OpenStorageSenseFromHome" | "OpenStorageSenseFromSidebar" => !ctx.is_home,
+        _ => true,
+    }
+}
+
+pub fn enabled_actions(ctx: ActionContext) -> Vec<ActionDef> {
+    let out: Vec<ActionDef> = []
+    for act in unique_actions() {
+        if action_enabled(act.code.clone(), ctx) { out.push(act.clone()) }
+    }
+    out
+}
+
+/// Canonicalize `ctrl+shift+n` into `Ctrl+Shift+N`.
+pub fn normalize_keybinding(binding: str) -> str {
+    let ctrl = false
+    let shift = false
+    let alt = false
+    let win = false
+    let key = "".clone()
+    for part in std.text.split(binding.clone(), "+") {
+        let p = std.text.trim(part)
+        if p.len() == 0 { continue }
+        let low = ascii_lower(p.clone())
+        if low == "ctrl" || low == "control" { ctrl = true }
+        else if low == "shift" { shift = true }
+        else if low == "alt" || low == "menu" { alt = true }
+        else if low == "win" || low == "windows" || low == "meta" { win = true }
+        else if low == "del" { key = "Delete".clone() }
+        else if low == "esc" { key = "Escape".clone() }
+        else if low == "enter" || low == "return" { key = "Enter".clone() }
+        else if low == "space" { key = "Space".clone() }
+        else if low == "tab" { key = "Tab".clone() }
+        else if low.len() == 1 { key = ascii_upper(low.clone()) }
+        else { key = label_upper_first(low.clone()) }
+    }
+    let out: Vec<str> = []
+    if ctrl { out.push("Ctrl".clone()) }
+    if alt { out.push("Alt".clone()) }
+    if shift { out.push("Shift".clone()) }
+    if win { out.push("Win".clone()) }
+    if key.len() > 0 { out.push(key.clone()) }
+    std.text.join(out, "+")
+}
+
+pub fn keybinding_matches(binding: str, pressed: str) -> bool {
+    normalize_keybinding(binding) == normalize_keybinding(pressed)
+}
+
+/// Effective shortcut for an action: user bindings override the defaults.
+pub fn action_shortcut(code: str, bindings: Vec<KeyBinding>) -> str {
+    for b in bindings {
+        if b.command_code == code && b.command_parameter.len() == 0 && b.key_binding.len() > 0 {
+            return b.key_binding.clone()
+        }
+    }
+    match find_action(code) {
+        .Some(act) => act.shortcut.clone(),
+        .None => "".clone(),
+    }
+}
+
+/// Resolve a pressed key chord to an action code using the user's bindings.
+pub fn action_for_keybinding(pressed: str, bindings: Vec<KeyBinding>) -> Option<str> {
+    let norm = normalize_keybinding(pressed.clone())
+    for b in bindings {
+        if b.key_binding.len() > 0 && normalize_keybinding(b.key_binding.clone()) == norm {
+            return .Some(b.command_code.clone())
+        }
+    }
+    for act in unique_actions() {
+        if act.shortcut.len() > 0 && normalize_keybinding(act.shortcut.clone()) == norm {
+            return .Some(act.code.clone())
+        }
+    }
+    .None
+}
+
+fn palette_score(query: str, act: ActionDef) -> i64 {
+    let q = ascii_lower(query.clone())
+    let label = ascii_lower(act.label.clone())
+    let code = ascii_lower(act.code.clone())
+    if label == q || code == q { return 1000 }
+    if label.starts_with(q.clone()) { return 700 }
+    if code.starts_with(q.clone()) { return 600 }
+    if std.text.contains(label.clone(), q.clone()) { return 400 }
+    if std.text.contains(code.clone(), q.clone()) { return 300 }
+    let cat = ascii_lower(action_category_label(act.category))
+    if std.text.contains(cat, q.clone()) { return 100 }
+    0
+}
+
+/// Command palette entries filtered and ranked by `query`.
+pub fn palette_search(query: str, ctx: ActionContext) -> Vec<ActionDef> {
+    let scored: Vec<(i64, ActionDef)> = []
+    let trimmed = std.text.trim(query.clone())
+    for act in unique_actions() {
+        if !action_enabled(act.code.clone(), ctx.clone()) { continue }
+        if trimmed.len() == 0 {
+            scored.push((0, act.clone()))
+        } else {
+            let s = palette_score(trimmed.clone(), act.clone())
+            if s > 0 { scored.push((s, act.clone())) }
+        }
+    }
+    let n = scored.len()
+    for i in 1..n {
+        let j = i
+        while j > 0 {
+            if scored[j - 1].0 < scored[j].0 {
+                let tmp = scored[j - 1].clone()
+                scored[j - 1] = scored[j].clone()
+                scored[j] = tmp
+                j -= 1
+            } else { break }
+        }
+    }
+    let out: Vec<ActionDef> = []
+    for pair in scored { out.push(pair.1.clone()) }
+    out
+}

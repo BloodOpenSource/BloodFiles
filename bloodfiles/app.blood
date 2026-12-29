@@ -1,0 +1,1479 @@
+/// BloodFiles command line interface and application entry point.
+/// With no arguments (or `ui`) it opens the desktop window; every other
+/// command runs headless and prints text or JSON.
+namespace bloodfiles.app
+
+@derive(std.Json)
+pub struct ImageInfo {
+    pub path: str = ""
+    pub bytes: u64 = 0
+    pub width: u32 = 0
+    pub height: u32 = 0
+    pub supported: bool = false
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, files.WinFs, files.WinShell, ui.WindowHost } {
+        let args = std.os.args()
+        if args.len() == 0 {
+            return bloodfiles.ui.run_ui("".clone())
+        }
+        let cmd = args[0].clone()
+        if cmd == "ui" || cmd == "gui" || cmd == "browse" {
+            let rest = if args.len() > 1 { args[1].clone() } else { "".clone() }
+            return bloodfiles.ui.run_ui(rest)
+        }
+        run_cli(args)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Output and argument helpers
+// ---------------------------------------------------------------------------
+
+fn out_line(text: str) needs { std.sys.Stdio } {
+    let b = Vec.new()
+    b.push_str(text)
+    b.push_byte(10)
+    std.sys.Stdio.write_out(b) catch { std.sys.IoError { .. } => {} }
+}
+
+fn err_line(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text)
+}
+
+fn has_flag(args: Vec<str>, flag: str) -> bool {
+    for a in args {
+        if a == flag { return true }
+    }
+    false
+}
+
+fn get_opt(args: Vec<str>, name: str) -> Option<str> {
+    let n = args.len()
+    let prefix = "${name}="
+    for i in 0..n {
+        let a = args[i].clone()
+        if a == name {
+            if i + 1 < n { return .Some(args[i + 1].clone()) }
+            return .None
+        }
+        if a.starts_with(prefix.clone()) {
+            return .Some(a[prefix.len()..a.len()].clone())
+        }
+    }
+    .None
+}
+
+fn positionals(args: Vec<str>, value_flags: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let skip = false
+    let n = args.len()
+    for i in 0..n {
+        let a = args[i].clone()
+        if skip { skip = false; continue }
+        if a.starts_with("--") {
+            if !std.text.contains(a.clone(), "=") && value_flags.contains(a.clone()) { skip = true }
+            continue
+        }
+        if a.starts_with("-") && a.len() > 1 { continue }
+        out.push(a)
+    }
+    out
+}
+
+fn join_from(parts: Vec<str>, from: u64) -> str {
+    let out: Vec<str> = []
+    for i in from..parts.len() {
+        out.push(parts[i].clone())
+    }
+    std.text.join(out, " ")
+}
+
+fn parse_bool(s: str) -> bool {
+    let q = files.ascii_lower(std.text.trim(s))
+    q == "true" || q == "1" || q == "yes" || q == "on"
+}
+
+fn parse_u64_or(s: str, fallback: u64) -> u64 {
+    std.text.parse_u64(s) catch { _ => fallback }
+}
+
+fn load_settings() -> files.Settings needs { std.sys.Fs, std.sys.Env } {
+    files.Settings.load(files.settings_path())
+}
+
+fn load_tags() -> files.TagStore needs { std.sys.Fs, std.sys.Env } {
+    files.load_store(files.tags_path())
+}
+
+fn parse_conflict(s: str, fallback: files.ConflictResolution) -> files.ConflictResolution {
+    let q = files.ascii_lower(std.text.trim(s))
+    if q == "replace" || q == "replaceexisting" || q == "overwrite" { return .ReplaceExisting }
+    if q == "skip" { return .Skip }
+    if q == "rename" || q == "generatenewname" || q == "new" { return .GenerateNewName }
+    if q == "none" { return .None }
+    fallback
+}
+
+fn parse_format(s: str) -> files.ArchiveFormat {
+    let q = files.ascii_lower(std.text.trim(s))
+    if q == "zip" || q == ".zip" { return .Zip }
+    if q == "7z" || q == ".7z" || q == "sevenzip" { return .SevenZip }
+    if q == "tar" || q == ".tar" { return .Tar }
+    if q == "gz" || q == "gzip" || q == ".gz" { return .GZip }
+    .Zip
+}
+
+fn parse_sort_option(s: str) -> files.SortOption {
+    let q = files.ascii_lower(std.text.trim(s))
+    if q == "date" || q == "modified" || q == "datemodified" { return .DateModified }
+    if q == "created" || q == "datecreated" { return .DateCreated }
+    if q == "size" { return .Size }
+    if q == "type" || q == "filetype" { return .FileType }
+    if q == "tag" || q == "filetag" { return .FileTag }
+    if q == "path" { return .Path }
+    if q == "deleted" || q == "datedeleted" { return .DateDeleted }
+    .Name
+}
+
+fn format_theme_name(m: files.ThemeMode) -> str {
+    match m {
+        .Default => "default".clone(),
+        .Light => "light".clone(),
+        .Dark => "dark".clone(),
+    }
+}
+
+fn format_layout_name(m: files.LayoutMode) -> str {
+    match m {
+        .Details => "details".clone(),
+        .List => "list".clone(),
+        .Cards => "cards".clone(),
+        .Columns => "columns".clone(),
+        .Grid => "grid".clone(),
+        .Adaptive => "adaptive".clone(),
+    }
+}
+
+fn format_sort_name(m: files.SortOption) -> str {
+    match m {
+        .Name => "name".clone(),
+        .DateModified => "modified".clone(),
+        .DateCreated => "created".clone(),
+        .Size => "size".clone(),
+        .FileType => "type".clone(),
+        .SyncStatus => "sync".clone(),
+        .FileTag => "tag".clone(),
+        .OriginalFolder => "original".clone(),
+        .DateDeleted => "deleted".clone(),
+        .Path => "path".clone(),
+        .Property => "property".clone(),
+    }
+}
+
+fn format_group_name(m: files.GroupOption) -> str {
+    match m {
+        .None => "none".clone(),
+        .Name => "name".clone(),
+        .DateModified => "modified".clone(),
+        .DateCreated => "created".clone(),
+        .Size => "size".clone(),
+        .FileType => "type".clone(),
+        .SyncStatus => "sync".clone(),
+        .FileTag => "tag".clone(),
+        .OriginalFolder => "original".clone(),
+        .DateDeleted => "deleted".clone(),
+        .FolderPath => "path".clone(),
+        .Property => "property".clone(),
+    }
+}
+
+fn format_direction_name(d: files.SortDirection) -> str {
+    match d {
+        .Ascending => "asc".clone(),
+        .Descending => "desc".clone(),
+    }
+}
+
+fn format_size_unit_name(u: files.SizeUnit) -> str {
+    match u {
+        .Binary => "binary".clone(),
+        .Decimal => "decimal".clone(),
+    }
+}
+
+fn format_date_format_name(d: files.DateTimeFormat) -> str {
+    match d {
+        .Application => "application".clone(),
+        .System => "system".clone(),
+        .Universal => "universal".clone(),
+    }
+}
+
+fn format_delete_policy_name(p: files.DeletePolicy) -> str {
+    match p {
+        .Always => "always".clone(),
+        .PermanentOnly => "permanent".clone(),
+        .Never => "never".clone(),
+    }
+}
+
+fn format_conflict_name(c: files.ConflictResolution) -> str {
+    match c {
+        .GenerateNewName => "rename".clone(),
+        .ReplaceExisting => "replace".clone(),
+        .Skip => "skip".clone(),
+        .None => "none".clone(),
+    }
+}
+
+fn format_archive_name(f: files.ArchiveFormat) -> str {
+    match f {
+        .Zip => "zip".clone(),
+        .SevenZip => "7z".clone(),
+        .Tar => "tar".clone(),
+        .GZip => "gz".clone(),
+    }
+}
+
+fn format_compression_name(c: files.CompressionLevel) -> str {
+    match c {
+        .Ultra => "ultra".clone(),
+        .High => "high".clone(),
+        .Normal => "normal".clone(),
+        .Low => "low".clone(),
+        .Fast => "fast".clone(),
+        .None => "none".clone(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Help and doctor
+// ---------------------------------------------------------------------------
+
+fn print_help() needs { std.sys.Stdio } {
+    out_line("BloodFiles ${files.APP_VERSION} - a Blood port of files-community/Files")
+    out_line("")
+    out_line("Usage: bloodfiles [command] [options]")
+    out_line("")
+    out_line("Commands:")
+    out_line("  ui [path]                     Open the desktop window (default with no arguments)")
+    out_line("  version | --version           Show version information")
+    out_line("  doctor                        Check native shims, paths and settings")
+    out_line("  ls [path] [--all] [--long] [--json] [--sort name|modified|created|size|type] [--desc]")
+    out_line("  stat <path> [--json]          Item metadata")
+    out_line("  search <path> <query> [--json] [--max N]")
+    out_line("  hash <path> [--algo crc32|md5|sha1|sha256|sha384|sha512|all] [--json]")
+    out_line("  props <path> [--json]         Properties page")
+    out_line("  preview <path> [--json] [--lines N]")
+    out_line("  image info <path> | rotate|flip|resize|crop|convert|wallpaper ...")
+    out_line("  icon <path> [--size N] [--out file.png]")
+    out_line("  mkdir <path>... | touch <path>...")
+    out_line("  rm <path>... [--permanent] [--yes]")
+    out_line("  cp <source>... <dest-dir> [--conflict replace|skip|rename|none]")
+    out_line("  mv <source>... <dest-dir> [--conflict replace|skip|rename|none]")
+    out_line("  rename <path> <new-name>")
+    out_line("  bulk-rename <pattern> <path>... [--start N] [--digits N]")
+    out_line("  compress <archive-path> <source>... [--format zip|7z|tar|gz] [--level ...]")
+    out_line("  extract <archive> [dest-dir] [--conflict ...]")
+    out_line("  archive list <archive> [--json]")
+    out_line("  tags list|create|delete|assign|unassign|show|paths|export|import ...")
+    out_line("  settings show|get|set|path|reset ...")
+    out_line("  session show|path")
+    out_line("  git status|info|branches|log|checkout|init|clone|fetch|pull|push ...")
+    out_line("  actions list|search|show ...")
+    out_line("  home [--json] | widgets [--json]")
+    out_line("  drives [--json] | wsl [--json] | network [--json]")
+    out_line("  drive format|eject <root>")
+    out_line("  recycle list|info|empty|restore <index|path>")
+    out_line("  security <path> [--json] | security owner|add|remove <path> ...")
+    out_line("  signature <path> [--json]")
+    out_line("  ads list <path> | ads read|write|delete <path:stream> [text]")
+    out_line("  shortcut <lnk> <target> [args] [desc] [workdir]")
+    out_line("  open|explore|terminal|properties <path> | copy-path <path> [--quotes]")
+    out_line("")
+    out_line("Archive note: ZIP, TAR, GZip and 7z (via Windows bsdtar) are implemented.")
+}
+
+fn cmd_version() needs { std.sys.Stdio } {
+    out_line("${files.APP_NAME} ${files.APP_VERSION}")
+    out_line("Blood port of ${files.FILES_UPSTREAM_VERSION} (reference ${files.FILES_REFERENCE_COMMIT})")
+}
+
+fn cmd_doctor(settings: files.Settings) needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell } {
+    out_line("${files.APP_NAME} ${files.APP_VERSION}")
+    out_line("settings: ${files.settings_path()}")
+    out_line("session:  ${files.session_path()}")
+    out_line("tags:     ${files.tags_path()}")
+    let home = files.home_dir()
+    out_line("home:     ${home}")
+    out_line("elevated: ${files.is_elevated()}")
+    let drives = files.drives()
+    out_line("drives:   ${files.format_count(drives.len())}")
+    for d in drives {
+        let label = if d.label.len() > 0 { d.label.clone() } else { "(no label)".clone() }
+        out_line("  ${d.root}  ${label}  ${format_archive_name(.Zip).clone()}  ${files.short_size(d.free_bytes, settings.size_unit_format)} free")
+    }
+    let ds = files.ads_list(files.settings_path())
+    out_line("ads on settings file: ${files.format_count(ds.len())}")
+    out_line("settings loaded: ${settings.app_theme_mode}, layout ${format_layout_name(settings.default_layout_mode)}")
+    out_line("native shims: list_dir/stat/attrs/drives/clipboard/security/signature/icon available")
+}
+
+// ---------------------------------------------------------------------------
+// Listing, stat, search, hash, properties, preview
+// ---------------------------------------------------------------------------
+
+fn cmd_ls(args: Vec<str>, settings: files.Settings, tags: files.TagStore) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, files.WinFs, files.WinShell } {
+    let pos = positionals(args.clone(), ["--sort"])
+    let path = if pos.len() > 0 { pos[0].clone() } else { ".".clone() }
+    let s = settings.clone()
+    if has_flag(args.clone(), "--all") || has_flag(args.clone(), "-a") {
+        s.show_hidden_items = true
+        s.show_protected_system_files = true
+        s.show_dot_files = true
+    }
+    let state = files.new_app_state()
+    state.tabs[0].sort = s.sort_spec()
+    state.tabs[0].layout = s.default_layout_mode
+    let spec = state.tabs[0].sort
+    match get_opt(args.clone(), "--sort") {
+        .Some(name) => { spec.option = parse_sort_option(name) },
+        .None => {},
+    }
+    if has_flag(args.clone(), "--desc") { spec.direction = .Descending }
+    state.tabs[0].sort = spec
+    files.state_navigate(mut state, path.clone(), false, s.clone(), tags.clone())
+    let tab = files.state_active_tab(state.clone())
+    if tab.error.len() > 0 {
+        err_line(tab.error.clone())
+        return 1
+    }
+    if has_flag(args.clone(), "--json") {
+        out_line(std.json.encode(tab.visible.clone()))
+        return 0
+    }
+    let long = has_flag(args.clone(), "--long") || has_flag(args.clone(), "-l")
+    let fmt = s.date_time_format
+    for it in tab.visible {
+        let name = if it.is_folder() { "${it.name}\\" } else { it.name.clone() }
+        if long {
+            let size = if it.is_folder() { "<DIR>".clone() } else { files.short_size(it.size, s.size_unit_format) }
+            let modified = if it.modified_ms > 0 { files.format_datetime_local(it.modified_ms, fmt) } else { "".clone() }
+            out_line("${modified}\t${size}\t${it.type_label()}\t${name}")
+        } else {
+            out_line(name)
+        }
+    }
+    0
+}
+
+fn cmd_stat(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell } {
+    let pos = positionals(args.clone(), [])
+    if pos.len() == 0 { err_line("stat: missing path"); return 1 }
+    match files.stat_item(pos[0].clone()) {
+        .Some(it) => {
+            if has_flag(args.clone(), "--json") {
+                out_line(std.json.encode(it.clone()))
+            } else {
+                out_line("Name: ${it.name}")
+                out_line("Path: ${it.path}")
+                out_line("Kind: ${it.kind}")
+                out_line("Size: ${files.format_size(it.size, .Binary, 0)}")
+                out_line("Modified: ${it.modified_ms}")
+                out_line("Created: ${it.created_ms}")
+                out_line("Accessed: ${it.accessed_ms}")
+                out_line("Attributes: ${files.attribute_labels(it.clone())}")
+            }
+            0
+        },
+        .None => { err_line("stat: not found: ${pos[0]}"); 1 },
+    }
+}
+
+fn cmd_search(args: Vec<str>, settings: files.Settings, tags: files.TagStore) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, files.WinFs, files.WinShell } {
+    let pos = positionals(args.clone(), ["--max"])
+    if pos.len() < 2 { err_line("search: usage: search <path> <query>"); return 1 }
+    let root = pos[0].clone()
+    let query = join_from(pos.clone(), 1)
+    let max = match get_opt(args.clone(), "--max") { .Some(v) => parse_u64_or(v.clone(), 200), .None => 200u64 }
+    let state = files.new_app_state()
+    state.tabs[0].search_active = true
+    state.tabs[0].filter.query = query.clone()
+    state.tabs[0].sort = settings.sort_spec()
+    files.state_navigate(mut state, root.clone(), false, settings.clone(), tags.clone())
+    let tab = files.state_active_tab(state.clone())
+    if tab.error.len() > 0 { err_line(tab.error.clone()); return 1 }
+    let results = tab.visible
+    if has_flag(args.clone(), "--json") {
+        out_line(std.json.encode(results.clone()))
+        return 0
+    }
+    let shown: Vec<files.FileItem> = []
+    for it in results {
+        if shown.len() >= max { break }
+        shown.push(it.clone())
+        out_line("${it.path}")
+    }
+    if shown.len() == 0 { err_line("No matches"); return 1 }
+    0
+}
+
+fn cmd_hash(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell } {
+    let pos = positionals(args.clone(), ["--algo"])
+    if pos.len() == 0 { err_line("hash: missing path"); return 1 }
+    let path = pos[0].clone()
+    let algo = get_opt(args.clone(), "--algo") ?? "sha256".clone()
+    if files.ascii_lower(algo.clone()) == "all" {
+        let rows = files.hash_file_all(path.clone()) catch {
+            std.sys.IoError { .. } => { err_line("hash: cannot read ${path}"); return 1 },
+        }
+        if has_flag(args.clone(), "--json") {
+            out_line(std.json.encode(rows.clone()))
+        } else {
+            for r in rows { out_line("${r.algorithm}: ${r.value}") }
+        }
+        return 0
+    }
+    let alg = match files.parse_hash_algorithm(algo.clone()) {
+        .Some(a) => a,
+        .None => { err_line("hash: unknown algorithm ${algo}"); return 1 },
+    }
+    let value = files.hash_file(alg, path.clone()) catch {
+        std.sys.IoError { .. } => { err_line("hash: cannot read ${path}"); return 1 },
+    }
+    if has_flag(args.clone(), "--json") {
+        out_line("{\"algorithm\":\"${files.hash_algorithm_name(alg)}\",\"value\":\"${value}\"}")
+    } else {
+        out_line("${files.hash_algorithm_name(alg)}: ${value}")
+    }
+    0
+}
+
+fn cmd_props(args: Vec<str>, settings: files.Settings) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, files.WinFs, files.WinShell } {
+    let pos = positionals(args.clone(), [])
+    if pos.len() == 0 { err_line("props: missing path"); return 1 }
+    let data = files.load_properties(pos[0].clone(), settings)
+    if has_flag(args.clone(), "--json") {
+        out_line(files.properties_to_json(data))
+    } else {
+        out_line(files.properties_to_text(data))
+    }
+    0
+}
+
+fn cmd_preview(args: Vec<str>, settings: files.Settings) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, files.WinFs, files.WinShell , std.sys.Process} {
+    let pos = positionals(args.clone(), ["--lines"])
+    if pos.len() == 0 { err_line("preview: missing path"); return 1 }
+    let lines = match get_opt(args.clone(), "--lines") { .Some(v) => parse_u64_or(v.clone(), 200), .None => 200u64 }
+    let data = files.load_preview(pos[0].clone(), 2 * 1024 * 1024, lines, settings.size_unit_format, settings.date_time_format)
+    if has_flag(args.clone(), "--json") {
+        out_line(std.json.encode(data))
+        return 0
+    }
+    out_line(files.preview_summary(data.clone()))
+    if data.message.len() > 0 { out_line(data.message.clone()) }
+    if data.image_width > 0 { out_line("${data.image_width} x ${data.image_height}") }
+    for it in data.metadata {
+        if it.label != "Name" && it.label != "Path" { out_line("${it.label}: ${it.value}") }
+    }
+    if data.lines.len() > 0 {
+        out_line("")
+        for l in data.lines { out_line(l) }
+    }
+    0
+}
+
+// ---------------------------------------------------------------------------
+// File mutations
+// ---------------------------------------------------------------------------
+
+fn cmd_mkdir(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell } {
+    let pos = positionals(args, [])
+    if pos.len() == 0 { err_line("mkdir: missing path"); return 1 }
+    let mut_rc = 0u8
+    for p in pos {
+        let rc = files.create_folder(p.clone())
+        if rc != files.FS_STATUS_SUCCESS {
+            err_line("mkdir: could not create ${p} (status ${rc})")
+            mut_rc = 1
+        }
+    }
+    mut_rc
+}
+
+fn cmd_touch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell } {
+    let pos = positionals(args, [])
+    if pos.len() == 0 { err_line("touch: missing path"); return 1 }
+    let mut_rc = 0u8
+    for p in pos {
+        let rc = files.create_file(p.clone())
+        if rc != files.FS_STATUS_SUCCESS && rc != files.FS_STATUS_ALREADY_EXISTS {
+            err_line("touch: could not create ${p} (status ${rc})")
+            mut_rc = 1
+        }
+    }
+    mut_rc
+}
+
+fn cmd_rm(args: Vec<str>, settings: files.Settings) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell } {
+    let pos = positionals(args.clone(), [])
+    if pos.len() == 0 { err_line("rm: missing path"); return 1 }
+    let permanent = has_flag(args.clone(), "--permanent")
+    let confirmed = has_flag(args.clone(), "--yes") || has_flag(args.clone(), "-y")
+    let summary = files.delete_paths(pos.clone(), permanent, settings.delete_confirmation_policy, confirmed)
+    if summary.requires_confirmation {
+        err_line("rm: confirmation required; pass --yes to delete")
+        return 1
+    }
+    if summary.errors.len() > 0 {
+        for e in summary.errors { err_line(e.clone()) }
+        return 1
+    }
+    out_line(files.format_operation_summary(summary))
+    0
+}
+
+fn cmd_transfer(args: Vec<str>, settings: files.Settings, is_move: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell } {
+    let pos = positionals(args.clone(), ["--conflict"])
+    if pos.len() < 2 { err_line(if is_move { "mv: usage: mv <source>... <dest-dir>" } else { "cp: usage: cp <source>... <dest-dir>" }); return 1 }
+    let dest = pos[pos.len() - 1].clone()
+    let sources: Vec<str> = []
+    for i in 0..(pos.len() - 1) { sources.push(pos[i].clone()) }
+    let conflict = match get_opt(args.clone(), "--conflict") {
+        .Some(v) => parse_conflict(v.clone(), settings.conflicts_resolve_option),
+        .None => settings.conflicts_resolve_option,
+    }
+    let summary = if is_move { files.move_paths(sources, dest, conflict) } else { files.copy_paths(sources, dest, conflict) }
+    if summary.errors.len() > 0 {
+        for e in summary.errors { err_line(e.clone()) }
+        return 1
+    }
+    out_line(files.format_operation_summary(summary))
+    0
+}
+
+fn cmd_rename(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell } {
+    let pos = positionals(args, [])
+    if pos.len() < 2 { err_line("rename: usage: rename <path> <new-name>"); return 1 }
+    let r = files.rename_path(pos[0].clone(), pos[1].clone())
+    if r.status != files.FS_STATUS_SUCCESS {
+        err_line(if r.error.len() > 0 { r.error.clone() } else { "rename failed".clone() })
+        return 1
+    }
+    out_line(r.path.clone())
+    0
+}
+
+fn cmd_bulk_rename(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell } {
+    let pos = positionals(args.clone(), ["--start", "--digits"])
+    if pos.len() < 2 { err_line("bulk-rename: usage: bulk-rename <pattern> <path>..."); return 1 }
+    let pattern = pos[0].clone()
+    let paths: Vec<str> = []
+    for i in 1..pos.len() { paths.push(pos[i].clone()) }
+    let start = match get_opt(args.clone(), "--start") { .Some(v) => parse_u64_or(v.clone(), 1), .None => 1u64 }
+    let digits = match get_opt(args.clone(), "--digits") { .Some(v) => parse_u64_or(v.clone(), 1), .None => 1u64 }
+    let summary = files.bulk_rename_apply(paths, pattern, start, digits)
+    if summary.errors.len() > 0 {
+        for e in summary.errors { err_line(e.clone()) }
+        return 1
+    }
+    out_line(files.format_operation_summary(summary))
+    0
+}
+
+fn cmd_icon(args: Vec<str>, settings: files.Settings) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell } {
+    let pos = positionals(args.clone(), ["--size", "--out"])
+    if pos.len() == 0 { err_line("icon: usage: icon <path> [--size N] [--out file.png]"); return 1 }
+    let size = match get_opt(args.clone(), "--size") {
+        .Some(v) => parse_u64_or(v.clone(), 32u64),
+        .None => 32u64,
+    };
+    let sz: u32 = if size == 0 { 32u32 } else if size > 256 { 256u32 } else { size.to_u32() }
+    let (rgba, w, h) = files.file_icon_rgba(pos[0].clone(), sz)
+    if w == 0 || h == 0 || rgba.len() == 0 { err_line("icon: could not extract icon"); return 1 }
+    match get_opt(args.clone(), "--out") {
+        .Some(out) => {
+            let img = files.ImageRgba { w, h, pixels: rgba.clone() }
+            let png = files.encode_png_rgba(img)
+            let rc = files.write_bytes_file(out.clone(), png.view_of())
+            if rc != files.FS_STATUS_SUCCESS { err_line("icon: could not write ${out}"); return 1 }
+            out_line("${out} (${w}x${h}, ${files.short_size(png.len(), settings.size_unit_format)})")
+        },
+        .None => out_line("${pos[0]}	${w}x${h}	${files.short_size(rgba.len(), settings.size_unit_format)}"),
+    }
+    0
+}
+
+fn cmd_image(args: Vec<str>, settings: files.Settings) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell } {
+    let pos = positionals(args.clone(), ["--out"])
+    if pos.len() == 0 { err_line("image: usage: image info|rotate|flip|resize|crop|convert|wallpaper ..."); return 1 }
+    let sub = files.ascii_lower(pos[0].clone())
+    if sub == "info" {
+        if pos.len() < 2 { err_line("image info: missing path"); return 1 }
+        let path = pos[1].clone()
+        let bytes = match files.read_bytes_opt(path.clone()) {
+            .Some(b) => b,
+            .None => { err_line("image info: file not found"); return 1 },
+        }
+        let size = files.probe_image_size(bytes.view_of(), 100_000_000)
+        if has_flag(args.clone(), "--json") {
+            let obj = ImageInfo { path: path.clone(), bytes: bytes.len(), width: 0, height: 0, supported: false }
+            match size {
+                .Some(sz) => { obj.width = sz.0; obj.height = sz.1; obj.supported = true },
+                .None => {},
+            }
+            out_line(std.json.encode(obj))
+        } else {
+            match size {
+                .Some(sz) => out_line("${path}\t${sz.0}x${sz.1}\t${files.short_size(bytes.len(), settings.size_unit_format)}"),
+                .None => out_line("${path}\tunsupported\t${files.short_size(bytes.len(), settings.size_unit_format)}"),
+            }
+        }
+        return 0
+    }
+    if sub == "wallpaper" {
+        if pos.len() < 2 { err_line("image wallpaper: missing path"); return 1 }
+        let rc = files.set_desktop_wallpaper(pos[1].clone())
+        if rc != files.FS_STATUS_SUCCESS { err_line("image wallpaper: could not set desktop background"); return 1 }
+        out_line("desktop background updated")
+        return 0
+    }
+    if sub == "rotate" || sub == "flip" || sub == "resize" || sub == "crop" || sub == "convert" {
+        if pos.len() < 2 { err_line("image ${sub}: missing source path"); return 1 }
+        let src = pos[1].clone()
+        let out_opt = get_opt(args.clone(), "--out")
+        let mut_transform: Option<files.ImageTransform> = .None
+        let mut_crop: Option<(i64, i64, u64, u64)> = .None
+        let mut_resize: Option<(u32, u32, files.ResizeFilter)> = .None
+        let mut_out = "".clone()
+        if sub == "rotate" {
+            let dir = if pos.len() >= 3 { files.ascii_lower(pos[2].clone()) } else { "right".clone() }
+            if dir == "left" || dir == "ccw" || dir == "counterclockwise" { mut_transform = .Some(.RotateLeft) }
+            else if dir == "180" { mut_transform = .Some(.Rotate180) }
+            else if dir == "right" || dir == "cw" || dir == "clockwise" { mut_transform = .Some(.RotateRight) }
+            else { err_line("image rotate: direction must be left|right|180"); return 1 }
+            mut_out = match out_opt { .Some(p) => p, .None => files.edited_output_path(src.clone(), "rotated") }
+        } else if sub == "flip" {
+            let dir = if pos.len() >= 3 { files.ascii_lower(pos[2].clone()) } else { "horizontal".clone() }
+            if dir == "horizontal" || dir == "h" { mut_transform = .Some(.FlipHorizontal) }
+            else if dir == "vertical" || dir == "v" { mut_transform = .Some(.FlipVertical) }
+            else { err_line("image flip: direction must be horizontal|vertical"); return 1 }
+            mut_out = match out_opt { .Some(p) => p, .None => files.edited_output_path(src.clone(), "flipped") }
+        } else if sub == "resize" {
+            if pos.len() < 4 { err_line("image resize: usage: image resize <path> <width> <height> [--out path] [--nearest]"); return 1 }
+            let w = parse_u64_or(pos[2].clone(), 0)
+            let h = parse_u64_or(pos[3].clone(), 0)
+            if w == 0 || h == 0 || w > 100000 || h > 100000 { err_line("image resize: invalid dimensions"); return 1 }
+            let filter: files.ResizeFilter = if has_flag(args.clone(), "--nearest") { .Nearest } else { .Bilinear }
+            mut_resize = .Some((w.to_u32(), h.to_u32(), filter))
+            let stem = files.file_stem(files.file_name(src.clone()))
+            let parent = files.parent_path(src.clone()) ?? ".".clone()
+            mut_out = match out_opt { .Some(p) => p, .None => files.unique_available_path(parent, "${stem}_${w}x${h}.png", false) }
+        } else if sub == "crop" {
+            if pos.len() < 6 { err_line("image crop: usage: image crop <path> <x> <y> <width> <height> [--out path]"); return 1 }
+            let x = std.text.parse_i64(pos[2].clone()) catch { _ => -1i64 }
+            let y = std.text.parse_i64(pos[3].clone()) catch { _ => -1i64 }
+            let cw = parse_u64_or(pos[4].clone(), 0)
+            let ch = parse_u64_or(pos[5].clone(), 0)
+            if x < 0 || y < 0 || cw == 0 || ch == 0 { err_line("image crop: invalid rectangle"); return 1 }
+            mut_crop = .Some((x, y, cw, ch))
+            let stem = files.file_stem(files.file_name(src.clone()))
+            let parent = files.parent_path(src.clone()) ?? ".".clone()
+            mut_out = match out_opt { .Some(p) => p, .None => files.unique_available_path(parent, "${stem}_crop.png", false) }
+        } else {
+            mut_out = match out_opt { .Some(p) => p, .None => {
+                if pos.len() >= 3 { pos[2].clone() } else {
+                    let stem = files.file_stem(files.file_name(src.clone()))
+                    let parent = files.parent_path(src.clone()) ?? ".".clone()
+                    files.unique_available_path(parent, "${stem}.png", false)
+                }
+            } }
+        }
+        let r = files.edit_image_file(src.clone(), mut_out.clone(), mut_transform, mut_crop, mut_resize)
+        if r.status != files.FS_STATUS_SUCCESS {
+            err_line(if r.error.len() > 0 { r.error.clone() } else { "image ${sub}: failed".clone() })
+            return 1
+        }
+        out_line("${r.path} (${r.width}x${r.height}, ${files.short_size(r.bytes, settings.size_unit_format)})")
+        return 0
+    }
+    err_line("image: unknown subcommand ${sub}")
+    1
+}
+
+fn cmd_compress(args: Vec<str>, settings: files.Settings) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell , std.sys.Process} {
+    let pos = positionals(args.clone(), ["--format", "--level"])
+    if pos.len() < 2 { err_line("compress: usage: compress <archive> <source>..."); return 1 }
+    let archive = pos[0].clone()
+    let sources: Vec<str> = []
+    for i in 1..pos.len() { sources.push(pos[i].clone()) }
+    let format = match get_opt(args.clone(), "--format") {
+        .Some(v) => parse_format(v.clone()),
+        .None => match files.archive_format_from_name(archive.clone()) { .Some(f) => f, .None => settings.archive_formats_option },
+    }
+    let level = match get_opt(args.clone(), "--level") {
+        .Some(v) => files.compression_level_from_name(v.clone()),
+        .None => settings.archive_compression_levels_option,
+    }
+    let r = files.compress_paths(sources, archive.clone(), format, level)
+    if r.status != files.FS_STATUS_SUCCESS {
+        err_line(if r.error.len() > 0 { r.error.clone() } else { "compress failed".clone() })
+        return 1
+    }
+    out_line("${archive} (${files.short_size(r.bytes, settings.size_unit_format)})")
+    0
+}
+
+fn cmd_extract(args: Vec<str>, settings: files.Settings) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell , std.sys.Process} {
+    let pos = positionals(args.clone(), ["--conflict"])
+    if pos.len() == 0 { err_line("extract: missing archive"); return 1 }
+    let archive = pos[0].clone()
+    let dest = if pos.len() > 1 {
+        pos[1].clone()
+    } else {
+        let parent = files.parent_path(archive.clone()) ?? ".".clone()
+        let stem = files.file_stem(files.file_name(archive.clone()))
+        files.join_path(parent, stem)
+    }
+    let conflict = match get_opt(args.clone(), "--conflict") {
+        .Some(v) => parse_conflict(v.clone(), settings.conflicts_resolve_option),
+        .None => settings.conflicts_resolve_option,
+    }
+    let res = files.extract_archive(archive.clone(), dest.clone(), conflict)
+    if res.status != files.FS_STATUS_SUCCESS {
+        err_line(if res.error.len() > 0 { res.error.clone() } else { "extract failed".clone() })
+        return 1
+    }
+    out_line("${res.dest}: ${files.format_count(res.files)} files, ${files.short_size(res.bytes, settings.size_unit_format)}")
+    0
+}
+
+fn cmd_archive(args: Vec<str>, settings: files.Settings) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell , std.sys.Process} {
+    if args.len() == 0 { err_line("archive: usage: archive create|list|extract ..."); return 1 }
+    let sub = args[0].clone()
+    let rest: Vec<str> = []
+    for i in 1..args.len() { rest.push(args[i].clone()) }
+    if sub == "create" {
+        return cmd_compress(rest, settings)
+    }
+    if sub == "extract" {
+        return cmd_extract(rest, settings)
+    }
+    if sub == "list" {
+        let pos = positionals(rest.clone(), [])
+        if pos.len() == 0 { err_line("archive list: missing archive"); return 1 }
+        let entries = files.list_archive(pos[0].clone())
+        if has_flag(rest.clone(), "--json") {
+            out_line(std.json.encode(entries.clone()))
+        } else {
+            for e in entries {
+                let suffix = if e.is_dir && !e.path.ends_with("/") { "/" } else { "" }
+                out_line("${e.path}${suffix}\t${e.size}\t${e.compressed_size}")
+            }
+        }
+        return 0
+    }
+    err_line("archive: unknown subcommand ${sub}")
+    1
+}
+
+// ---------------------------------------------------------------------------
+// Tags
+// ---------------------------------------------------------------------------
+
+fn cmd_tags(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let store = load_tags()
+    if args.len() == 0 {
+        err_line("tags: usage: tags list|create|delete|assign|unassign|show|paths|export|import ...")
+        return 1
+    }
+    let sub = args[0].clone()
+    let pos = positionals(args.clone(), [])
+    if sub == "list" {
+        if has_flag(args.clone(), "--json") {
+            out_line(files.export_store_json(store))
+        } else {
+            for t in store.tags { out_line("${t.uid}\t${t.name}\t${t.color}") }
+        }
+        return 0
+    }
+    if sub == "create" {
+        if pos.len() < 2 { err_line("tags create: usage: tags create <name> <color>"); return 1 }
+        let tag = files.create_tag(mut store, pos[1].clone(), pos[2].clone())
+        files.save_store(files.tags_path(), store.clone()) catch { std.sys.IoError { .. } => { err_line("tags: could not save"); return 1 } }
+        out_line("${tag.uid}\t${tag.name}\t${tag.color}")
+        return 0
+    }
+    if sub == "delete" {
+        if pos.len() < 2 { err_line("tags delete: missing uid"); return 1 }
+        if !files.delete_tag(mut store, pos[1].clone()) { err_line("tags: unknown uid"); return 1 }
+        files.save_store(files.tags_path(), store.clone()) catch { std.sys.IoError { .. } => { err_line("tags: could not save"); return 1 } }
+        out_line("deleted ${pos[1]}")
+        return 0
+    }
+    if sub == "assign" {
+        if pos.len() < 3 { err_line("tags assign: usage: tags assign <path> <uid>..."); return 1 }
+        let path = pos[1].clone()
+        for i in 2..pos.len() {
+            let _ = files.add_tag_to_path(mut store, path.clone(), pos[i].clone())
+        }
+        files.save_store(files.tags_path(), store.clone()) catch { std.sys.IoError { .. } => { err_line("tags: could not save"); return 1 } }
+        out_line("assigned")
+        return 0
+    }
+    if sub == "unassign" {
+        if pos.len() < 3 { err_line("tags unassign: usage: tags unassign <path> <uid>..."); return 1 }
+        let path = pos[1].clone()
+        for i in 2..pos.len() {
+            let _ = files.remove_tag_from_path(mut store, path.clone(), pos[i].clone())
+        }
+        files.save_store(files.tags_path(), store.clone()) catch { std.sys.IoError { .. } => { err_line("tags: could not save"); return 1 } }
+        out_line("unassigned")
+        return 0
+    }
+    if sub == "show" {
+        if pos.len() < 2 { err_line("tags show: missing path"); return 1 }
+        let tags = files.tags_for_path(store.clone(), pos[1].clone())
+        for t in tags { out_line("${t.uid}\t${t.name}\t${t.color}") }
+        return 0
+    }
+    if sub == "paths" {
+        if pos.len() < 2 { err_line("tags paths: missing uid"); return 1 }
+        for p in files.paths_for_tag(store.clone(), pos[1].clone()) { out_line(p) }
+        return 0
+    }
+    if sub == "export" {
+        out_line(files.export_store_json(store))
+        return 0
+    }
+    if sub == "import" {
+        if pos.len() < 2 { err_line("tags import: missing file"); return 1 }
+        let text = std.sys.Fs.read_text(pos[1].clone()) catch {
+            std.sys.IoError { .. } => { err_line("tags: could not read file"); return 1 },
+            std.Malformed { .. } => { err_line("tags: malformed file"); return 1 },
+        }
+        let imported = files.import_store_json(text)
+        files.save_store(files.tags_path(), imported) catch { std.sys.IoError { .. } => { err_line("tags: could not save"); return 1 } }
+        out_line("imported ${files.format_count(imported.tags.len())} tags")
+        return 0
+    }
+    err_line("tags: unknown subcommand ${sub}")
+    1
+}
+
+// ---------------------------------------------------------------------------
+// Settings and session
+// ---------------------------------------------------------------------------
+
+fn settings_get(s: files.Settings, key: str) -> Option<str> {
+    let k = files.ascii_lower(key)
+    if k == "theme" { return .Some(format_theme_name(s.app_theme_mode)) }
+    if k == "hidden" || k == "show_hidden_items" { return .Some(if s.show_hidden_items { "true".clone() } else { "false".clone() }) }
+    if k == "system" || k == "show_protected_system_files" { return .Some(if s.show_protected_system_files { "true".clone() } else { "false".clone() }) }
+    if k == "dotfiles" || k == "show_dot_files" { return .Some(if s.show_dot_files { "true".clone() } else { "false".clone() }) }
+    if k == "extensions" || k == "show_file_extensions" { return .Some(if s.show_file_extensions { "true".clone() } else { "false".clone() }) }
+    if k == "thumbnails" || k == "show_thumbnails" { return .Some(if s.show_thumbnails { "true".clone() } else { "false".clone() }) }
+    if k == "layout" || k == "default_layout_mode" { return .Some(format_layout_name(s.default_layout_mode)) }
+    if k == "sort" || k == "default_sort_option" { return .Some(format_sort_name(s.default_sort_option)) }
+    if k == "direction" || k == "default_directory_sort_direction" { return .Some(format_direction_name(s.default_directory_sort_direction)) }
+    if k == "group" || k == "default_group_option" { return .Some(format_group_name(s.default_group_option)) }
+    if k == "size_unit" || k == "size_unit_format" { return .Some(format_size_unit_name(s.size_unit_format)) }
+    if k == "date_format" || k == "date_time_format" { return .Some(format_date_format_name(s.date_time_format)) }
+    if k == "delete_policy" || k == "delete_confirmation_policy" { return .Some(format_delete_policy_name(s.delete_confirmation_policy)) }
+    if k == "conflict" || k == "conflicts_resolve_option" { return .Some(format_conflict_name(s.conflicts_resolve_option)) }
+    if k == "archive_format" || k == "archive_formats_option" { return .Some(format_archive_name(s.archive_formats_option)) }
+    if k == "compression" || k == "archive_compression_levels_option" { return .Some(format_compression_name(s.archive_compression_levels_option)) }
+    if k == "sidebar" || k == "is_sidebar_open" { return .Some(if s.is_sidebar_open { "true".clone() } else { "false".clone() }) }
+    if k == "toolbar" || k == "show_toolbar" { return .Some(if s.show_toolbar { "true".clone() } else { "false".clone() }) }
+    if k == "status_bar" || k == "show_status_bar" { return .Some(if s.show_status_bar { "true".clone() } else { "false".clone() }) }
+    if k == "info_pane" || k == "is_info_pane_enabled" { return .Some(if s.is_info_pane_enabled { "true".clone() } else { "false".clone() }) }
+    if k == "shelf" || k == "show_shelf_pane" { return .Some(if s.show_shelf_pane { "true".clone() } else { "false".clone() }) }
+    if k == "natural_search" || k == "enable_natural_language_search" { return .Some(if s.enable_natural_language_search { "true".clone() } else { "false".clone() }) }
+    if k == "close_to_background" { return .Some(if s.close_to_background { "true".clone() } else { "false".clone() }) }
+    if k == "calculate_folder_sizes" { return .Some(if s.calculate_folder_sizes { "true".clone() } else { "false".clone() }) }
+    if k == "show_quick_access_widget" { return .Some(if s.show_quick_access_widget { "true".clone() } else { "false".clone() }) }
+    if k == "show_recent_files_widget" { return .Some(if s.show_recent_files_widget { "true".clone() } else { "false".clone() }) }
+    if k == "show_drives_widget" { return .Some(if s.show_drives_widget { "true".clone() } else { "false".clone() }) }
+    if k == "ide_path" { return .Some(s.ide_path.clone()) }
+    if k == "ide_name" { return .Some(s.ide_name.clone()) }
+    if k == "sidebar_width" {
+        let out = "".clone()
+        std.text.push_f64_trimmed(mut out, s.sidebar_width, 1)
+        return .Some(out)
+    }
+    .None
+}
+
+fn settings_set(mut s: files.Settings, key: str, value: str) -> bool {
+    let k = files.ascii_lower(key)
+    let v = std.text.trim(value.clone())
+    if k == "theme" {
+        let q = files.ascii_lower(v)
+        if q == "dark" { s.app_theme_mode = .Dark }
+        else if q == "light" { s.app_theme_mode = .Light }
+        else if q == "default" || q == "system" { s.app_theme_mode = .Default }
+        else { return false }
+        return true
+    }
+    if k == "hidden" || k == "show_hidden_items" { s.show_hidden_items = parse_bool(v); return true }
+    if k == "system" || k == "show_protected_system_files" { s.show_protected_system_files = parse_bool(v); return true }
+    if k == "dotfiles" || k == "show_dot_files" { s.show_dot_files = parse_bool(v); return true }
+    if k == "extensions" || k == "show_file_extensions" { s.show_file_extensions = parse_bool(v); return true }
+    if k == "thumbnails" || k == "show_thumbnails" { s.show_thumbnails = parse_bool(v); return true }
+    if k == "layout" || k == "default_layout_mode" {
+        let q = files.ascii_lower(v)
+        if q == "details" { s.default_layout_mode = .Details }
+        else if q == "list" { s.default_layout_mode = .List }
+        else if q == "cards" { s.default_layout_mode = .Cards }
+        else if q == "columns" { s.default_layout_mode = .Columns }
+        else if q == "grid" { s.default_layout_mode = .Grid }
+        else if q == "adaptive" { s.default_layout_mode = .Adaptive }
+        else { return false }
+        return true
+    }
+    if k == "sort" || k == "default_sort_option" { s.default_sort_option = parse_sort_option(v); return true }
+    if k == "direction" || k == "default_directory_sort_direction" {
+        s.default_directory_sort_direction = if files.ascii_lower(v) == "desc" || files.ascii_lower(v) == "descending" { .Descending } else { .Ascending }
+        return true
+    }
+    if k == "group" || k == "default_group_option" {
+        let q = files.ascii_lower(v)
+        if q == "none" { s.default_group_option = .None }
+        else if q == "name" { s.default_group_option = .Name }
+        else if q == "modified" { s.default_group_option = .DateModified }
+        else if q == "created" { s.default_group_option = .DateCreated }
+        else if q == "size" { s.default_group_option = .Size }
+        else if q == "type" { s.default_group_option = .FileType }
+        else if q == "tag" { s.default_group_option = .FileTag }
+        else { return false }
+        return true
+    }
+    if k == "size_unit" || k == "size_unit_format" {
+        s.size_unit_format = if files.ascii_lower(v) == "decimal" { .Decimal } else if files.ascii_lower(v) == "binary" { .Binary } else { return false }
+        return true
+    }
+    if k == "date_format" || k == "date_time_format" {
+        let q = files.ascii_lower(v)
+        if q == "application" { s.date_time_format = .Application }
+        else if q == "system" { s.date_time_format = .System }
+        else if q == "universal" { s.date_time_format = .Universal }
+        else { return false }
+        return true
+    }
+    if k == "delete_policy" || k == "delete_confirmation_policy" {
+        let q = files.ascii_lower(v)
+        if q == "always" { s.delete_confirmation_policy = .Always }
+        else if q == "permanent" || q == "permanentonly" { s.delete_confirmation_policy = .PermanentOnly }
+        else if q == "never" { s.delete_confirmation_policy = .Never }
+        else { return false }
+        return true
+    }
+    if k == "conflict" || k == "conflicts_resolve_option" {
+        let c = parse_conflict(v.clone(), .None)
+        if c == .None && files.ascii_lower(v.clone()) != "none" { return false }
+        s.conflicts_resolve_option = c
+        return true
+    }
+    if k == "archive_format" || k == "archive_formats_option" { s.archive_formats_option = parse_format(v); return true }
+    if k == "compression" || k == "archive_compression_levels_option" { s.archive_compression_levels_option = files.compression_level_from_name(v); return true }
+    if k == "sidebar" || k == "is_sidebar_open" { s.is_sidebar_open = parse_bool(v); return true }
+    if k == "toolbar" || k == "show_toolbar" { s.show_toolbar = parse_bool(v); return true }
+    if k == "status_bar" || k == "show_status_bar" { s.show_status_bar = parse_bool(v); return true }
+    if k == "info_pane" || k == "is_info_pane_enabled" { s.is_info_pane_enabled = parse_bool(v); return true }
+    if k == "shelf" || k == "show_shelf_pane" { s.show_shelf_pane = parse_bool(v); return true }
+    if k == "natural_search" || k == "enable_natural_language_search" { s.enable_natural_language_search = parse_bool(v); return true }
+    if k == "close_to_background" { s.close_to_background = parse_bool(v); return true }
+    if k == "calculate_folder_sizes" { s.calculate_folder_sizes = parse_bool(v); return true }
+    if k == "show_quick_access_widget" { s.show_quick_access_widget = parse_bool(v); return true }
+    if k == "show_recent_files_widget" { s.show_recent_files_widget = parse_bool(v); return true }
+    if k == "show_drives_widget" { s.show_drives_widget = parse_bool(v); return true }
+    if k == "ide_path" { s.ide_path = v.clone(); return true }
+    if k == "ide_name" { s.ide_name = v.clone(); return true }
+    if k == "sidebar_width" {
+        let f = std.num.parse_f64(v.clone()) catch { _ => return false }
+        s.sidebar_width = f
+        return true
+    }
+    false
+}
+
+fn cmd_settings(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let settings = load_settings()
+    if args.len() == 0 || args[0] == "show" {
+        if has_flag(args.clone(), "--json") {
+            out_line(files.Settings.to_json(settings))
+        } else {
+            out_line("theme=${format_theme_name(settings.app_theme_mode)}")
+            out_line("layout=${format_layout_name(settings.default_layout_mode)}")
+            out_line("sort=${format_sort_name(settings.default_sort_option)}")
+            out_line("show_hidden_items=${settings.show_hidden_items}")
+            out_line("show_file_extensions=${settings.show_file_extensions}")
+            out_line("size_unit=${format_size_unit_name(settings.size_unit_format)}")
+            out_line("delete_policy=${format_delete_policy_name(settings.delete_confirmation_policy)}")
+            out_line("conflict=${format_conflict_name(settings.conflicts_resolve_option)}")
+            out_line("archive_format=${format_archive_name(settings.archive_formats_option)}")
+        }
+        return 0
+    }
+    let sub = args[0].clone()
+    if sub == "path" {
+        out_line(files.settings_path())
+        return 0
+    }
+    if sub == "reset" {
+        let fresh = files.Settings.new()
+        fresh.save(files.settings_path()) catch { std.sys.IoError { .. } => { err_line("settings: could not save"); return 1 } }
+        out_line("settings reset")
+        return 0
+    }
+    if sub == "get" {
+        if args.len() < 2 { err_line("settings get: missing key"); return 1 }
+        match settings_get(settings.clone(), args[1].clone()) {
+            .Some(v) => { out_line(v); 0 },
+            .None => { err_line("settings: unknown key ${args[1]}"); 1 },
+        }
+    } else if sub == "set" {
+        if args.len() < 3 { err_line("settings set: usage: settings set <key> <value>"); return 1 }
+        let mut_s = settings.clone()
+        if !settings_set(mut mut_s, args[1].clone(), args[2].clone()) {
+            err_line("settings: could not set ${args[1]}")
+            return 1
+        }
+        mut_s.save(files.settings_path()) catch { std.sys.IoError { .. } => { err_line("settings: could not save"); return 1 } }
+        out_line("${args[1]}=${args[2]}")
+        0
+    } else {
+        err_line("settings: unknown subcommand ${sub}")
+        1
+    }
+}
+
+fn cmd_session(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let path = files.session_path()
+    if args.len() > 0 && args[0] == "path" {
+        out_line(path)
+        return 0
+    }
+    let session = files.session_load(path)
+    if has_flag(args.clone(), "--json") || args.len() == 0 || args[0] == "show" {
+        out_line(files.session_to_json(session.clone()))
+        return 0
+    }
+    err_line("session: unknown subcommand ${args[0]}")
+    1
+}
+
+// ---------------------------------------------------------------------------
+// Git
+// ---------------------------------------------------------------------------
+
+fn cmd_git(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, files.WinFs, files.WinShell } {
+    if args.len() == 0 { err_line("git: usage: git status|info|branches|log|checkout|init|clone|fetch|pull|push ..."); return 1 }
+    let sub = args[0].clone()
+    let pos = positionals(args.clone(), [])
+    let path = if pos.len() > 1 { pos[1].clone() } else { ".".clone() }
+    if sub == "status" || sub == "info" {
+        match files.git_info(path.clone()) {
+            .Some(g) => {
+                if has_flag(args.clone(), "--json") {
+                    out_line(std.json.encode(g.clone()))
+                } else {
+                    out_line("repo: ${g.repo_root}")
+                    out_line("branch: ${if g.branch.len() > 0 { g.branch.clone() } else { "(detached)".clone() }}")
+                    out_line("status: ${g.status_label}")
+                    if g.ahead > 0 || g.behind > 0 { out_line("ahead: ${g.ahead}, behind: ${g.behind}") }
+                    if g.last_commit_sha.len() > 0 {
+                        out_line("last: ${g.last_commit_sha[0..7]} ${g.last_commit_message} (${g.last_commit_author})")
+                    }
+                }
+                0
+            },
+            .None => { err_line("git: not a repository: ${path}"); 1 },
+        }
+    } else if sub == "branches" {
+        let root = files.find_repo_root(path.clone())
+        if root.len() == 0 { err_line("git: not a repository: ${path}"); return 1 }
+        let branches = files.git_branches(root)
+        if has_flag(args.clone(), "--json") {
+            out_line(std.json.encode(branches.clone()))
+        } else {
+            for b in branches {
+                let mark = if b.is_head { "*" } else { " " }
+                out_line("${mark} ${b.name}\t${b.tip_sha[0..7]}\t${b.tip_message}")
+            }
+        }
+        0
+    } else if sub == "log" {
+        let root = files.find_repo_root(path.clone())
+        if root.len() == 0 { err_line("git: not a repository: ${path}"); return 1 }
+        let max = match get_opt(args.clone(), "--max") { .Some(v) => parse_u64_or(v.clone(), 20), .None => 20u64 }
+        for l in files.git_log(root, max) { out_line(l) }
+        0
+    } else if sub == "checkout" {
+        if pos.len() < 3 { err_line("git checkout: usage: git checkout <path> <branch>"); return 1 }
+        let rc = files.git_checkout(pos[1].clone(), pos[2].clone())
+        if rc != 0 { err_line("git checkout failed"); return 1 }
+        out_line("checked out ${pos[2]}")
+        0
+    } else if sub == "init" {
+        let rc = files.git_init(path.clone())
+        if rc != 0 { err_line("git init failed"); return 1 }
+        out_line("initialized ${path}")
+        0
+    } else if sub == "clone" {
+        if pos.len() < 2 { err_line("git clone: usage: git clone <url> [dest]"); return 1 }
+        let url = pos[1].clone()
+        let dest = if pos.len() > 2 { pos[2].clone() } else { files.file_stem(files.file_name(url.clone())) }
+        let rc = files.git_clone(url.clone(), dest.clone())
+        if rc != 0 { err_line("git clone failed"); return 1 }
+        out_line("cloned ${url} into ${dest}")
+        0
+    } else if sub == "fetch" || sub == "pull" || sub == "push" {
+        let root = files.find_repo_root(path.clone())
+        if root.len() == 0 { err_line("git: not a repository: ${path}"); return 1 }
+        let rc = if sub == "fetch" { files.git_fetch(root.clone()) }
+            else if sub == "pull" { files.git_pull(root.clone()) }
+            else { files.git_push(root.clone()) }
+        if rc != 0 { err_line("git ${sub} failed"); return 1 }
+        out_line("git ${sub}: ok")
+        0
+    } else {
+        err_line("git: unknown subcommand ${sub}")
+        1
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Actions, home, drives, recycle, security, signature, ads, shell
+// ---------------------------------------------------------------------------
+
+fn cmd_actions(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
+    if args.len() == 0 || args[0] == "list" {
+        let acts = files.unique_actions()
+        if has_flag(args.clone(), "--json") {
+            out_line(std.json.encode(acts.clone()))
+        } else {
+            for a in acts {
+                out_line("${a.code}\t${a.label}\t${files.action_category_label(a.category)}\t${a.shortcut}")
+            }
+        }
+        return 0
+    }
+    let sub = args[0].clone()
+    if sub == "search" {
+        let pos = positionals(args.clone(), [])
+        let query = if pos.len() > 1 { join_from(pos.clone(), 1) } else { "".clone() }
+        let ctx = files.ActionContext { selection_count: 1, selected_is_single: true, file_count: 1, has_clipboard: true, can_go_back: true, can_go_forward: true, can_compress: true, can_extract: true }
+        let results = files.palette_search(query, ctx)
+        for a in results { out_line("${a.code}\t${a.label}\t${a.shortcut}") }
+        return 0
+    }
+    if sub == "show" {
+        let pos = positionals(args.clone(), [])
+        if pos.len() < 2 { err_line("actions show: missing code"); return 1 }
+        match files.find_action(pos[1].clone()) {
+            .Some(a) => {
+                out_line(std.json.encode(a.clone()))
+                0
+            },
+            .None => { err_line("actions: unknown code ${pos[1]}"); 1 },
+        }
+    } else {
+        err_line("actions: unknown subcommand ${sub}")
+        1
+    }
+}
+
+fn cmd_home(args: Vec<str>, settings: files.Settings, tags: files.TagStore) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell } {
+    let state = files.new_app_state()
+    let now = files.now_millis()
+    files.state_build_widgets(mut state, settings, tags, now)
+    if has_flag(args.clone(), "--json") {
+        out_line(std.json.encode(state.home_widgets.clone()))
+        return 0
+    }
+    for card in state.home_widgets {
+        out_line("[${card.title}]")
+        for it in card.items {
+            out_line("  ${it.title}\t${it.subtitle}\t${it.meta}")
+        }
+    }
+    0
+}
+
+fn cmd_drives(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell } {
+    let ds = files.drives()
+    if has_flag(args.clone(), "--json") {
+        out_line(std.json.encode(ds.clone()))
+    } else {
+        for d in ds {
+            out_line("${d.root}\t${d.label}\t${d.kind}\t${d.file_system}\t${d.total_bytes}\t${d.free_bytes}")
+        }
+    }
+    0
+}
+
+fn cmd_recycle(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell } {
+    if args.len() == 0 || args[0] == "list" {
+        let items = files.recycle_bin_items()
+        if has_flag(args.clone(), "--json") {
+            out_line(std.json.encode(items.clone()))
+        } else {
+            for it in items {
+                out_line("${it.name}\t${it.original_path}\t${it.size}\t${it.deleted_ms}")
+            }
+        }
+        return 0
+    }
+    let sub = args[0].clone()
+    if sub == "info" {
+        let (count, size) = files.recycle_bin_info()
+        out_line("items: ${files.format_count(count)}")
+        out_line("size: ${files.format_size(size, .Binary, 0)}")
+        return 0
+    }
+    if sub == "empty" {
+        let rc = files.empty_recycle_bin()
+        if rc != files.FS_STATUS_SUCCESS { err_line("recycle: could not empty Recycle Bin"); return 1 }
+        out_line("Recycle Bin emptied")
+        return 0
+    }
+    if sub == "restore" {
+        let pos = positionals(args.clone(), [])
+        if pos.len() < 2 { err_line("recycle restore: missing index or path"); return 1 }
+        let items = files.recycle_bin_items()
+        let sel = pos[1].clone()
+        let idx = parse_u64_or(sel.clone(), 999999999)
+        let mut_found = false
+        for i in 0..items.len() {
+            if i == idx || files.path_equals(items[i].path.clone(), sel.clone()) || files.path_equals(items[i].name.clone(), sel.clone()) {
+                let r = files.restore_recycle_item(items[i].clone())
+                if r.status != files.FS_STATUS_SUCCESS { err_line("recycle: restore failed"); return 1 }
+                out_line("restored ${r.path}")
+                mut_found = true
+                break
+            }
+        }
+        if !mut_found { err_line("recycle: item not found"); return 1 }
+        return 0
+    }
+    err_line("recycle: unknown subcommand ${sub}")
+    1
+}
+
+fn cmd_security(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell } {
+    let pos = positionals(args.clone(), [])
+    if pos.len() == 0 { err_line("security: missing path"); return 1 }
+    let sub = files.ascii_lower(pos[0].clone())
+    if sub == "owner" || sub == "set-owner" {
+        if pos.len() < 3 { err_line("security owner: usage: security owner <path> <sid>"); return 1 }
+        let rc = files.security_set_owner(pos[1].clone(), pos[2].clone())
+        if rc != files.FS_STATUS_SUCCESS { err_line("security owner: failed"); return 1 }
+        out_line("owner updated")
+        return 0
+    }
+    if sub == "add" || sub == "add-ace" {
+        if pos.len() < 3 { err_line("security add: usage: security add <path> <sid> [--deny]"); return 1 }
+        let allow = !has_flag(args.clone(), "--deny")
+        let rc = files.security_add_ace(pos[1].clone(), pos[2].clone(), allow)
+        if rc != files.FS_STATUS_SUCCESS { err_line("security add: failed"); return 1 }
+        out_line("ace added")
+        return 0
+    }
+    if sub == "remove" || sub == "remove-ace" {
+        if pos.len() < 3 { err_line("security remove: usage: security remove <path> <index>"); return 1 }
+        let idx = parse_u64_or(pos[2].clone(), 999999u64)
+        let rc = files.security_remove_ace(pos[1].clone(), idx.to_u32())
+        if rc != files.FS_STATUS_SUCCESS { err_line("security remove: failed"); return 1 }
+        out_line("ace removed")
+        return 0
+    }
+    let path = if sub == "info" && pos.len() >= 2 { pos[1].clone() } else { pos[0].clone() }
+    let info = files.security_info(path)
+    if has_flag(args.clone(), "--json") {
+        out_line(std.json.encode(info.clone()))
+    } else {
+        out_line("Owner: ${info.owner}")
+        out_line("Group: ${info.group}")
+        out_line("Can write: ${info.can_write}")
+        if info.error.len() > 0 { out_line("Error: ${info.error}") }
+        for e in info.entries {
+            out_line("${e.entry_type}\t${e.principal}\t${e.rights}\t${e.flags}")
+        }
+    }
+    0
+}
+
+fn cmd_signature(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell } {
+    let pos = positionals(args.clone(), [])
+    if pos.len() == 0 { err_line("signature: missing path"); return 1 }
+    let info = files.signature_info(pos[0].clone())
+    if has_flag(args.clone(), "--json") {
+        out_line(std.json.encode(info.clone()))
+    } else {
+        out_line("Status: ${info.status}")
+        if info.signer.len() > 0 { out_line("Signer: ${info.signer}") }
+        if info.issuer.len() > 0 { out_line("Issuer: ${info.issuer}") }
+        if info.message.len() > 0 { out_line(info.message.clone()) }
+    }
+    0
+}
+
+fn cmd_ads(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell } {
+    if args.len() < 2 { err_line("ads: usage: ads list|read|write|delete <path> [text]"); return 1 }
+    let sub = args[0].clone()
+    let pos = positionals(args.clone(), [])
+    if sub == "list" {
+        if pos.len() < 2 { err_line("ads list: missing path"); return 1 }
+        let streams = files.ads_list(pos[1].clone())
+        for s in streams { out_line(s) }
+        return 0
+    }
+    if sub == "read" {
+        if pos.len() < 2 { err_line("ads read: missing path"); return 1 }
+        let data = files.ads_read(pos[1].clone())
+        if data.len() == 0 { err_line("ads: stream missing or empty"); return 1 }
+        out_line(std.text.from_utf8_lossy(data))
+        return 0
+    }
+    if sub == "write" {
+        if pos.len() < 3 { err_line("ads write: usage: ads write <path:stream> <text>"); return 1 }
+        let text = join_from(pos.clone(), 2)
+        let rc = files.ads_write(pos[1].clone(), std.bytes.of_str(text).view_of())
+        if rc != files.FS_STATUS_SUCCESS { err_line("ads: write failed"); return 1 }
+        out_line("written")
+        return 0
+    }
+    if sub == "delete" {
+        if pos.len() < 2 { err_line("ads delete: missing path"); return 1 }
+        let rc = files.ads_delete(pos[1].clone())
+        if rc != files.FS_STATUS_SUCCESS { err_line("ads: delete failed"); return 1 }
+        out_line("deleted")
+        return 0
+    }
+    err_line("ads: unknown subcommand ${sub}")
+    1
+}
+
+fn cmd_shortcut(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell } {
+    let pos = positionals(args, [])
+    if pos.len() < 2 { err_line("shortcut: usage: shortcut <lnk> <target> [args] [desc] [workdir]"); return 1 }
+    let mut_args = "".clone()
+    let mut_desc = "".clone()
+    let mut_wd = "".clone()
+    if pos.len() > 2 { mut_args = pos[2].clone() }
+    if pos.len() > 3 { mut_desc = pos[3].clone() }
+    if pos.len() > 4 { mut_wd = pos[4].clone() }
+    let rc = files.create_shortcut(pos[0].clone(), pos[1].clone(), mut_args, mut_desc, mut_wd)
+    if rc != files.FS_STATUS_SUCCESS { err_line("shortcut: failed"); return 1 }
+    out_line(pos[0].clone())
+    0
+}
+
+fn cmd_shell(args: Vec<str>, kind: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell } {
+    let pos = positionals(args.clone(), [])
+    if pos.len() == 0 { err_line("${kind}: missing path"); return 1 }
+    let target = pos[0].clone()
+    let rc = if kind == "open" { files.open_item(target.clone()) }
+        else if kind == "explore" { files.open_file_location(target.clone()) }
+        else if kind == "terminal" { files.open_terminal(target.clone(), has_flag(args.clone(), "--admin")) }
+        else if kind == "properties" { files.open_properties_dialog(target.clone()) }
+        else if kind == "copy-path" { files.copy_path_to_clipboard(target.clone(), has_flag(args.clone(), "--quotes")) }
+        else { files.FS_STATUS_GENERIC }
+    if rc != files.FS_STATUS_SUCCESS { err_line("${kind}: failed"); return 1 }
+    out_line("ok")
+    0
+}
+
+fn cmd_drive(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell } {
+    if args.len() < 2 { err_line("drive: usage: drive format|eject <root>"); return 1 }
+    let sub = args[0].clone()
+    let root = args[1].clone()
+    let rc = if sub == "format" { files.format_drive(root.clone()) }
+        else if sub == "eject" { files.eject_drive(root.clone()) }
+        else { err_line("drive: unknown subcommand ${sub}"); return 1 }
+    if rc != files.FS_STATUS_SUCCESS { err_line("drive ${sub}: failed"); return 1 }
+    out_line("ok")
+    0
+}
+
+fn cmd_wsl(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell } {
+    let ds = files.wsl_distros()
+    if has_flag(args.clone(), "--json") {
+        out_line(std.json.encode(ds.clone()))
+    } else {
+        for d in ds { out_line("${d.name}\t${d.base_path}\t${d.default}") }
+    }
+    0
+}
+
+fn cmd_network(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell } {
+    let ns = files.network_locations()
+    if has_flag(args.clone(), "--json") {
+        out_line(std.json.encode(ns.clone()))
+    } else {
+        for n in ns { out_line("${n.name}\t${n.path}\t${n.kind}\t${n.reachable}") }
+    }
+    0
+}
+
+// ---------------------------------------------------------------------------
+// Dispatcher
+// ---------------------------------------------------------------------------
+
+fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, files.WinFs, files.WinShell } {
+    let cmd = args[0].clone()
+    let rest: Vec<str> = []
+    for i in 1..args.len() { rest.push(args[i].clone()) }
+    if cmd == "help" || cmd == "--help" || cmd == "-h" {
+        print_help()
+        return 0
+    }
+    if cmd == "version" || cmd == "--version" || cmd == "-V" {
+        cmd_version()
+        return 0
+    }
+    let settings = load_settings()
+    let tags = load_tags()
+    if cmd == "doctor" { cmd_doctor(settings.clone()); return 0 }
+    if cmd == "ls" || cmd == "dir" { return cmd_ls(rest, settings, tags) }
+    if cmd == "stat" || cmd == "info" { return cmd_stat(rest) }
+    if cmd == "search" || cmd == "find" { return cmd_search(rest, settings, tags) }
+    if cmd == "hash" || cmd == "checksum" { return cmd_hash(rest) }
+    if cmd == "props" || cmd == "properties" { return cmd_props(rest, settings) }
+    if cmd == "preview" { return cmd_preview(rest, settings) }
+    if cmd == "image" || cmd == "img" { return cmd_image(rest, settings) }
+    if cmd == "icon" { return cmd_icon(rest, settings) }
+    if cmd == "mkdir" { return cmd_mkdir(rest) }
+    if cmd == "touch" { return cmd_touch(rest) }
+    if cmd == "rm" || cmd == "del" || cmd == "delete" { return cmd_rm(rest, settings) }
+    if cmd == "cp" || cmd == "copy" { return cmd_transfer(rest, settings, false) }
+    if cmd == "mv" || cmd == "move" { return cmd_transfer(rest, settings, true) }
+    if cmd == "rename" { return cmd_rename(rest) }
+    if cmd == "bulk-rename" { return cmd_bulk_rename(rest) }
+    if cmd == "compress" { return cmd_compress(rest, settings) }
+    if cmd == "extract" { return cmd_extract(rest, settings) }
+    if cmd == "archive" { return cmd_archive(rest, settings) }
+    if cmd == "tags" { return cmd_tags(rest) }
+    if cmd == "settings" || cmd == "config" { return cmd_settings(rest) }
+    if cmd == "session" { return cmd_session(rest) }
+    if cmd == "git" { return cmd_git(rest) }
+    if cmd == "actions" { return cmd_actions(rest) }
+    if cmd == "home" || cmd == "widgets" { return cmd_home(rest, settings, tags) }
+    if cmd == "drives" { return cmd_drives(rest) }
+    if cmd == "recycle" || cmd == "trash" { return cmd_recycle(rest) }
+    if cmd == "security" { return cmd_security(rest) }
+    if cmd == "signature" { return cmd_signature(rest) }
+    if cmd == "ads" { return cmd_ads(rest) }
+    if cmd == "shortcut" { return cmd_shortcut(rest) }
+    if cmd == "open" || cmd == "explore" || cmd == "terminal" || cmd == "properties" || cmd == "copy-path" {
+        return cmd_shell(rest, cmd)
+    }
+    if cmd == "drive" { return cmd_drive(rest) }
+    if cmd == "wsl" { return cmd_wsl(rest) }
+    if cmd == "network" { return cmd_network(rest) }
+    err_line("bloodfiles: unknown command '${cmd}' (try 'bloodfiles help')")
+    1
+}

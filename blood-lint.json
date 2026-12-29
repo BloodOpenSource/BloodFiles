@@ -1,0 +1,19 @@
+{
+  "allow": [
+    "unwired_export",
+    "clone_in_loop",
+    "bool_param_flag",
+    "swappable_str_params",
+    "unused_needs",
+    "needless_clone",
+    "empty_catch_swallow",
+    "silent_catch",
+    "manual_for_else"
+  ],
+  "affine": [
+    "files.FileItem",
+    "files.SortSpec",
+    "files.Settings",
+    "files.ActionContext"
+  ]
+}

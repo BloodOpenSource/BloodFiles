@@ -1,0 +1,987 @@
+/// File system layer: directory listing, metadata, copy/move/delete, recycle
+/// bin, drives, watchers, clipboard and shell actions. Uses `std.sys.Fs` for
+/// portable operations and the native Windows shims for metadata and Shell
+/// features, with graceful fallbacks on virtual/in-memory file systems.
+namespace files
+
+pub struct FsResult {
+    pub status: u32 = 0
+    pub path: str = ""
+    pub bytes: u64 = 0
+    pub skipped: bool = false
+    pub error: str = ""
+}
+
+pub struct WatchEvent {
+    pub action: str = ""
+    pub path: str = ""
+}
+
+pub fn status_from_io(e: std.sys.IoError) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    match e.kind {
+        .NotFound => FS_STATUS_NOT_FOUND,
+        .Denied => FS_STATUS_UNAUTHORIZED,
+        .Exists => FS_STATUS_ALREADY_EXISTS,
+        .IsDir => FS_STATUS_NOT_A_FILE,
+        .NotDir => FS_STATUS_NOT_A_FOLDER,
+        .NotEmpty => FS_STATUS_GENERIC,
+        .NotPermitted => FS_STATUS_UNAUTHORIZED,
+        _ => FS_STATUS_GENERIC,
+    }
+}
+
+pub fn fs_result_error(status: u32, path: str, msg: str) -> FsResult needs { std.sys.Fs, WinFs, WinShell } {
+    FsResult { status, path: path.clone(), error: msg.clone() }
+}
+
+pub fn exists_safe(path: str) -> bool needs { std.sys.Fs, WinFs, WinShell } {
+    std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+}
+
+fn parse_kind(kind: str) -> FileKind needs { std.sys.Fs, WinFs, WinShell } {
+    let k = ascii_lower(kind)
+    if k == "folder" || k == "dir" || k == "directory" { .Folder }
+    else if k == "drive" { .Drive }
+    else if k == "network" { .Network }
+    else if k == "recyclebin" { .RecycleBin }
+    else if k == "library" { .Library }
+    else if k == "alias" { .Alias }
+    else if k == "symlink" { .Symlink }
+    else if k == "unknown" { .Unknown }
+    else { .File }
+}
+
+fn parse_item_cursor(e: std.json.Cursor) -> FileItem needs { std.sys.Fs, WinFs, WinShell } fails { std.json.Bad } {
+    let name = e.str_or("name", "")?
+    let kind_s = e.str_or("kind", "file")?
+    let size = e.u64_or("size", 0)?
+    let created = e.i64_or("created", 0)?
+    let modified = e.i64_or("modified", 0)?
+    let accessed = e.i64_or("accessed", 0)?
+    let hidden = e.bool_or("hidden", false)?
+    let system = e.bool_or("system", false)?
+    let readonly = e.bool_or("readonly", false)?
+    let symlink = e.bool_or("symlink", false)?
+    let attrs = e.u64_or("attrs", 0)?
+    let kind = parse_kind(kind_s)
+    FileItem {
+        name: name.clone(),
+        path: e.str_or("path", "")?,
+        kind,
+        size,
+        created_ms: created,
+        modified_ms: modified,
+        accessed_ms: accessed,
+        hidden,
+        system,
+        readonly,
+        is_symlink: symlink || kind == .Symlink,
+        attrs,
+        extension: path_extension(name),
+        mime: mime_for_name(name),
+    }
+}
+
+pub fn parse_items_json(json: str) -> Vec<FileItem> needs { std.sys.Fs, WinFs, WinShell } {
+    let out: Vec<FileItem> = []
+    try {
+        let bytes = std.bytes.of_str(json)
+        let c = std.json.Cursor.new(bytes.view_of())
+        while true {
+            match c.next_elem()? {
+                .Some(e) => out.push(parse_item_cursor(e)?),
+                .None => break,
+            }
+        }
+    } catch { std.json.Bad { .. } => {} }
+    out
+}
+
+pub fn parse_item_json(json: str) -> Option<FileItem> needs { std.sys.Fs, WinFs, WinShell } {
+    let result: Option<FileItem> = try {
+        let bytes = std.bytes.of_str(json)
+        let c = std.json.Cursor.new(bytes.view_of())
+        .Some(parse_item_cursor(c)?)
+    } catch { std.json.Bad { .. } => .None }
+    result
+}
+
+fn parse_drive_kind(k: str) -> DriveKind needs { std.sys.Fs, WinFs, WinShell } {
+    let s = ascii_lower(k)
+    if s == "fixed" { .Fixed }
+    else if s == "removable" { .Removable }
+    else if s == "network" { .Network }
+    else if s == "cdrom" { .CdRom }
+    else if s == "ram" { .Ram }
+    else if s == "cloud" { .Cloud }
+    else if s == "norootdirectory" { .NoRootDirectory }
+    else { .Unknown }
+}
+
+fn parse_drive_cursor(e: std.json.Cursor) -> DriveInfo needs { std.sys.Fs, WinFs, WinShell } fails { std.json.Bad } {
+    DriveInfo {
+        root: e.str_or("root", "")?,
+        label: e.str_or("label", "")?,
+        kind: parse_drive_kind(e.str_or("kind", "unknown")?),
+        total_bytes: e.u64_or("total", 0)?,
+        free_bytes: e.u64_or("free", 0)?,
+        file_system: e.str_or("fs", "")?,
+        ready: e.bool_or("ready", true)?,
+        ejectable: e.bool_or("ejectable", false)?,
+        is_system: e.bool_or("system", false)?,
+    }
+}
+
+pub fn parse_drives_json(json: str) -> Vec<DriveInfo> needs { std.sys.Fs, WinFs, WinShell } {
+    let out: Vec<DriveInfo> = []
+    try {
+        let bytes = std.bytes.of_str(json)
+        let c = std.json.Cursor.new(bytes.view_of())
+        while true {
+            match c.next_elem()? {
+                .Some(e) => out.push(parse_drive_cursor(e)?),
+                .None => break,
+            }
+        }
+    } catch { std.json.Bad { .. } => {} }
+    out
+}
+
+pub fn parse_volume_json(json: str) -> Option<DriveInfo> needs { std.sys.Fs, WinFs, WinShell } {
+    let result: Option<DriveInfo> = try {
+        let bytes = std.bytes.of_str(json)
+        let c = std.json.Cursor.new(bytes.view_of())
+        .Some(parse_drive_cursor(c)?)
+    } catch { std.json.Bad { .. } => .None }
+    result
+}
+
+pub fn parse_recycle_json(json: str) -> Vec<FileItem> needs { std.sys.Fs, WinFs, WinShell } {
+    let out: Vec<FileItem> = []
+    try {
+        let bytes = std.bytes.of_str(json)
+        let c = std.json.Cursor.new(bytes.view_of())
+        while true {
+            match c.next_elem()? {
+                .Some(e) => {
+                    let name = e.str_or("name", "")?
+                    let folder = e.bool_or("folder", false)?
+                    out.push(FileItem {
+                        name: name.clone(),
+                        path: e.str_or("data", "")?,
+                        kind: if folder { .Folder } else { .File },
+                        size: e.u64_or("size", 0)?,
+                        deleted_ms: e.i64_or("deleted", 0)?,
+                        original_path: e.str_or("original", "")?,
+                        recycle_meta: e.str_or("meta", "")?,
+                        extension: path_extension(name),
+                        mime: mime_for_name(name),
+                    })
+                },
+                .None => break,
+            }
+        }
+    } catch { std.json.Bad { .. } => {} }
+    out
+}
+
+pub fn parse_security_json(json: str) -> SecurityInfo needs { std.sys.Fs, WinFs, WinShell } {
+    let info = SecurityInfo {}
+    if json.len() == 0 { return info }
+    try {
+        let bytes = std.bytes.of_str(json)
+        let c = std.json.Cursor.new(bytes.view_of())
+        info.owner = c.str_or("owner", "")?
+        info.owner_sid = c.str_or("owner_sid", "")?
+        info.group = c.str_or("group", "")?
+        info.can_write = c.bool_or("can_write", true)?
+        info.error = c.str_or("error", "")?
+        match c.opt_field("entries")? {
+            .Some(arr) => {
+                let entries_cursor = arr
+                while true {
+                    match entries_cursor.next_elem()? {
+                        .Some(e) => {
+                            info.entries.push(AccessEntry {
+                                principal: e.str_or("principal", "")?,
+                                sid: e.str_or("sid", "")?,
+                                entry_type: e.str_or("type", "Allow")?,
+                                rights: e.str_or("rights", "")?,
+                                flags: e.str_or("flags", "")?,
+                            })
+                        },
+                        .None => break,
+                    }
+                }
+            },
+            .None => {},
+        }
+    } catch { std.json.Bad { .. } => {} }
+    info
+}
+
+pub fn parse_signature_json(json: str) -> SignatureInfo needs { std.sys.Fs, WinFs, WinShell } {
+    let info = SignatureInfo {}
+    if json.len() == 0 { return info }
+    try {
+        let bytes = std.bytes.of_str(json)
+        let c = std.json.Cursor.new(bytes.view_of())
+        info.status = c.str_or("status", "NotSigned")?
+        info.signer = c.str_or("signer", "")?
+        info.issuer = c.str_or("issuer", "")?
+        info.timestamp_ms = c.i64_or("timestamp", 0)?
+        info.message = c.str_or("message", "")?
+    } catch { std.json.Bad { .. } => {} }
+    info
+}
+
+pub fn parse_wsl_json(json: str) -> Vec<WslDistro> needs { std.sys.Fs, WinFs, WinShell } {
+    let out: Vec<WslDistro> = []
+    if json.len() == 0 { return out }
+    try {
+        let bytes = std.bytes.of_str(json)
+        let c = std.json.Cursor.new(bytes.view_of())
+        while true {
+            match c.next_elem()? {
+                .Some(e) => {
+                    out.push(WslDistro {
+                        name: e.str_or("name", "")?,
+                        base_path: e.str_or("base_path", "")?,
+                        default: e.bool_or("default", false)?,
+                    })
+                },
+                .None => break,
+            }
+        }
+    } catch { std.json.Bad { .. } => {} }
+    out
+}
+
+pub fn parse_network_json(json: str) -> Vec<NetworkLocation> needs { std.sys.Fs, WinFs, WinShell } {
+    let out: Vec<NetworkLocation> = []
+    if json.len() == 0 { return out }
+    try {
+        let bytes = std.bytes.of_str(json)
+        let c = std.json.Cursor.new(bytes.view_of())
+        while true {
+            match c.next_elem()? {
+                .Some(e) => {
+                    out.push(NetworkLocation {
+                        name: e.str_or("name", "")?,
+                        path: e.str_or("path", "")?,
+                        kind: e.str_or("kind", "share")?,
+                        reachable: e.bool_or("reachable", true)?,
+                    })
+                },
+                .None => break,
+            }
+        }
+    } catch { std.json.Bad { .. } => {} }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Listing and metadata
+// ---------------------------------------------------------------------------
+
+/// Cloud sync state inferred from Windows placeholder attributes and OneDrive paths.
+pub fn cloud_sync_status(attrs: u64, path: str) -> str {
+    if (attrs & 0x400000u64) != 0 { return "Online-only".clone() }
+    if (attrs & 0x80000u64) != 0 { return "Always available".clone() }
+    if (attrs & 0x100000u64) != 0 { return "Available on demand".clone() }
+    if (attrs & 0x1000u64) != 0 { return "Offline".clone() }
+    let lower = ascii_lower(path.clone())
+    if std.text.contains(lower.clone(), "onedrive") || std.text.contains(lower.clone(), "sharepoint") {
+        return "Available locally".clone()
+    }
+    "".clone()
+}
+
+pub fn list_items_raw(path: str, now_ms: i64) -> Vec<FileItem> needs { std.sys.Fs, WinFs, WinShell } {
+    let _ = now_ms
+    let json = win_list_dir_json(path)
+    if json.len() > 0 {
+        let items = parse_items_json(json)
+        let out: Vec<FileItem> = []
+        for mut_it in move items {
+            let p = join_path(path, mut_it.name.clone())
+            mut_it.path = p
+            if mut_it.extension.len() == 0 { mut_it.extension = path_extension(mut_it.name.clone()) }
+            mut_it.sync_status = cloud_sync_status(mut_it.attrs, mut_it.path.clone())
+            out.push(mut_it)
+        }
+        return out
+    }
+    let entries = std.sys.Fs.list(path) catch { std.sys.IoError { .. } => return Vec.new() }
+    let out: Vec<FileItem> = []
+    for e in entries {
+        let kind = match e.kind {
+            .File => FileKind.File,
+            .Dir => FileKind.Folder,
+            .Symlink => FileKind.Symlink,
+            .Other => FileKind.Unknown,
+        }
+        let full = join_path(path, e.name.clone())
+        let size = if kind == .File {
+            try { std.sys.Fs.stat(full.clone())?.len } catch { std.sys.IoError { .. } => 0 }
+        } else { 0 }
+        out.push(FileItem {
+            name: e.name.clone(),
+            path: full,
+            kind,
+            size,
+            hidden: e.hidden,
+            is_symlink: kind == .Symlink,
+            extension: path_extension(e.name.clone()),
+            mime: mime_for_name(e.name.clone()),
+        })
+    }
+    out
+}
+
+pub fn list_items(path: str, show_hidden: bool, show_system: bool, show_dotfiles: bool, now_ms: i64) -> Vec<FileItem> needs { std.sys.Fs, WinFs, WinShell } {
+    let all = list_items_raw(path, now_ms)
+    let out: Vec<FileItem> = []
+    for it in move all {
+        if it.hidden && !show_hidden { continue }
+        if it.system && !show_system { continue }
+        if is_dotfile(it.name.clone()) && !show_dotfiles { continue }
+        out.push(it)
+    }
+    out
+}
+
+pub fn stat_item(path: str) -> Option<FileItem> needs { std.sys.Fs, WinFs, WinShell } {
+    let json = win_stat_json(path)
+    if json.len() > 0 {
+        match parse_item_json(json) {
+            .Some(it) => {
+                let mut_it = it
+                mut_it.path = path.clone()
+                if mut_it.name.len() == 0 { mut_it.name = file_name(path) }
+                if mut_it.extension.len() == 0 { mut_it.extension = path_extension(mut_it.name.clone()) }
+                mut_it.sync_status = cloud_sync_status(mut_it.attrs, mut_it.path.clone())
+                return .Some(mut_it)
+            },
+            .None => {},
+        }
+    }
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return .None }
+    let name = file_name(path)
+    let kind = match st.kind {
+        .File => FileKind.File,
+        .Dir => FileKind.Folder,
+        .Symlink => FileKind.Symlink,
+        .Other => FileKind.Unknown,
+    }
+    .Some(FileItem {
+        name: name.clone(),
+        path: path.clone(),
+        kind,
+        size: st.len,
+        is_symlink: kind == .Symlink,
+        extension: path_extension(name.clone()),
+        mime: mime_for_name(name),
+    })
+}
+
+pub fn item_exists(path: str) -> bool needs { std.sys.Fs, WinFs, WinShell } {
+    exists_safe(path)
+}
+
+pub fn item_is_folder(path: str) -> bool needs { std.sys.Fs, WinFs, WinShell } {
+    match stat_item(path) {
+        .Some(it) => it.is_folder(),
+        .None => false,
+    }
+}
+
+pub fn item_size(path: str) -> u64 needs { std.sys.Fs, WinFs, WinShell } {
+    match stat_item(path) {
+        .Some(it) => it.size,
+        .None => 0,
+    }
+}
+
+pub fn read_bytes_opt(path: str) -> Option<Vec<u8>> needs { std.sys.Fs, WinFs, WinShell } {
+    let data = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return .None }
+    .Some(data)
+}
+
+pub fn read_text_opt(path: str) -> Option<str> needs { std.sys.Fs, WinFs, WinShell } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    .Some(text)
+}
+
+pub fn write_bytes_file(path: str, data: [u8]) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let parent = parent_path(path)
+    match parent {
+        .Some(dir) => {
+            if dir.len() > 0 {
+                std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => {} }
+            }
+        },
+        .None => {},
+    }
+    std.sys.Fs.write(path, data.to_vec()) catch { std.sys.IoError { .. } => return FS_STATUS_GENERIC }
+    FS_STATUS_SUCCESS
+}
+
+pub fn write_text_file(path: str, text: str) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    write_bytes_file(path, std.bytes.of_str(text))
+}
+
+pub fn create_folder(path: str) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    if exists_safe(path.clone()) { return FS_STATUS_ALREADY_EXISTS }
+    std.sys.Fs.make_dir_all(path) catch { std.sys.IoError { .. } => return FS_STATUS_GENERIC }
+    FS_STATUS_SUCCESS
+}
+
+pub fn create_file(path: str) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    if exists_safe(path.clone()) { return FS_STATUS_ALREADY_EXISTS }
+    let empty: Vec<u8> = Vec.new()
+    write_bytes_file(path, empty)
+}
+
+// ---------------------------------------------------------------------------
+// Delete, rename, copy, move
+// ---------------------------------------------------------------------------
+
+fn clear_readonly(path: str) -> () needs { WinFs, std.sys.Fs, WinShell } {
+    let attrs = WinFs.attrs(std.bytes.of_str(path))
+    if attrs >= 0 && (attrs & 1) != 0 {
+        let _ = WinFs.set_attrs(std.bytes.of_str(path), attrs & ~1)
+    }
+}
+
+pub fn delete_recursive(path: str) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let st = match stat_item(path) {
+        .Some(s) => s,
+        .None => return FS_STATUS_SUCCESS,
+    }
+    if st.is_folder() && !st.is_symlink {
+        let entries = std.sys.Fs.list(path) catch { std.sys.IoError { .. } => return FS_STATUS_GENERIC }
+        for e in entries {
+            let child = join_path(path, e.name.clone())
+            let rc = delete_recursive(child)
+            if rc != FS_STATUS_SUCCESS { return rc }
+        }
+        let ok = try { std.sys.Fs.remove(path.clone())?; true } catch { std.sys.IoError { .. } => false }
+        if !ok {
+            clear_readonly(path.clone())
+            let ok2 = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+            return if ok2 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
+        }
+        return FS_STATUS_SUCCESS
+    }
+    let ok = try { std.sys.Fs.remove(path.clone())?; true } catch { std.sys.IoError { .. } => false }
+    if !ok {
+        clear_readonly(path.clone())
+        let ok2 = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+        return if ok2 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
+    }
+    FS_STATUS_SUCCESS
+}
+
+pub fn delete_item(path: str, permanent: bool) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    if !exists_safe(path.clone()) { return FS_STATUS_NOT_FOUND }
+    if !permanent {
+        let rc = WinFs.trash(std.bytes.of_str(path))
+        if rc == 0 { return FS_STATUS_SUCCESS }
+        // Virtual file systems (MemFs) have no Recycle Bin: fall back to delete.
+        let native = win_stat_json(path)
+        if native.len() == 0 { return delete_recursive(path) }
+        return FS_STATUS_GENERIC
+    }
+    delete_recursive(path)
+}
+
+pub fn rename_item(from: str, to: str) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    if !exists_safe(from.clone()) { return FS_STATUS_NOT_FOUND }
+    if exists_safe(to.clone()) && !path_equals(from.clone(), to.clone()) { return FS_STATUS_ALREADY_EXISTS }
+    let renamed = try {
+        std.sys.Fs.rename(from, to)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if renamed { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
+}
+
+pub fn unique_available_path(dir: str, name: str, is_folder: bool) -> str needs { std.sys.Fs, WinFs, WinShell } {
+    let n: u64 = 1
+    loop {
+        let candidate = numbered_name(name.clone(), is_folder, n)
+        let full = join_path(dir, candidate)
+        if !exists_safe(full.clone()) { return full }
+        n += 1
+    }
+}
+
+fn prepare_destination(dest: str, is_folder: bool, conflict: ConflictResolution) -> (u32, str, bool) needs { std.sys.Fs, WinFs, WinShell } {
+    if !exists_safe(dest.clone()) { return (FS_STATUS_SUCCESS, dest.clone(), false) }
+    match conflict {
+        .Skip => (FS_STATUS_SUCCESS, dest.clone(), true),
+        .GenerateNewName => {
+            let parent = parent_path(dest.clone()) ?? ".".clone()
+            let name = file_name(dest.clone())
+            let target = unique_available_path(parent, name, is_folder)
+            (FS_STATUS_SUCCESS, target, false)
+        },
+        .ReplaceExisting => {
+            let rc = delete_recursive(dest.clone())
+            (rc, dest.clone(), false)
+        },
+        .None => (FS_STATUS_ALREADY_EXISTS, dest.clone(), false),
+    }
+}
+
+fn copy_file_with_times(from: str, to: str) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let parent = parent_path(to.clone())
+    match parent {
+        .Some(dir) => {
+            if dir.len() > 0 {
+                std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => {} }
+            }
+        },
+        .None => {},
+    }
+    let _ = std.sys.Fs.copy_file(from.clone(), to.clone()) catch { std.sys.IoError { .. } => return FS_STATUS_GENERIC }
+    match stat_item(from) {
+        .Some(st) => {
+            let _ = WinFs.set_times(std.bytes.of_str(to.clone()), st.created_ms, st.modified_ms, st.accessed_ms)
+        },
+        .None => {},
+    }
+    FS_STATUS_SUCCESS
+}
+
+pub fn copy_item(from: str, to: str, conflict: ConflictResolution) -> FsResult needs { std.sys.Fs, WinFs, WinShell } {
+    let st = match stat_item(from.clone()) {
+        .Some(s) => s,
+        .None => return fs_result_error(FS_STATUS_NOT_FOUND, from.clone(), "Source not found"),
+    }
+    if path_equals(from.clone(), to.clone()) {
+        return FsResult { status: FS_STATUS_SUCCESS, path: to.clone(), bytes: 0, skipped: true, error: "" }
+    }
+    let (prep_rc, dest, skipped) = prepare_destination(to, st.is_folder(), conflict)
+    if prep_rc != FS_STATUS_SUCCESS { return fs_result_error(prep_rc, dest, "Destination conflict") }
+    if skipped { return FsResult { status: FS_STATUS_SUCCESS, path: dest, bytes: 0, skipped: true, error: "" } }
+    if st.is_folder() {
+        let rc = create_folder(dest.clone())
+        if rc != FS_STATUS_SUCCESS && rc != FS_STATUS_ALREADY_EXISTS {
+            return fs_result_error(rc, dest, "Could not create folder")
+        }
+        let entries = std.sys.Fs.list(from.clone()) catch { std.sys.IoError { .. } => return fs_result_error(FS_STATUS_GENERIC, dest, "Could not list folder") }
+        let total: u64 = 0
+        for e in entries {
+            let src = join_path(from.clone(), e.name.clone())
+            let dst = join_path(dest.clone(), e.name.clone())
+            let sub = copy_item(src, dst, .ReplaceExisting)
+            if sub.status != FS_STATUS_SUCCESS { return sub.clone() }
+            total += sub.bytes
+        }
+        let _ = WinFs.set_times(std.bytes.of_str(dest.clone()), st.created_ms, st.modified_ms, st.accessed_ms)
+        return FsResult { status: FS_STATUS_SUCCESS, path: dest, bytes: total, skipped: false, error: "" }
+    }
+    let rc = copy_file_with_times(from.clone(), dest.clone())
+    if rc != FS_STATUS_SUCCESS { return fs_result_error(rc, dest, "Copy failed") }
+    FsResult { status: FS_STATUS_SUCCESS, path: dest, bytes: st.size, skipped: false, error: "" }
+}
+
+pub fn move_item(from: str, to: str, conflict: ConflictResolution) -> FsResult needs { std.sys.Fs, WinFs, WinShell } {
+    let st = match stat_item(from.clone()) {
+        .Some(s) => s,
+        .None => return fs_result_error(FS_STATUS_NOT_FOUND, from.clone(), "Source not found"),
+    }
+    let (prep_rc, dest, skipped) = prepare_destination(to, st.is_folder(), conflict)
+    if prep_rc != FS_STATUS_SUCCESS { return fs_result_error(prep_rc, dest, "Destination conflict") }
+    if skipped { return FsResult { status: FS_STATUS_SUCCESS, path: dest, bytes: 0, skipped: true, error: "" } }
+    if path_equals(from.clone(), dest.clone()) {
+        return FsResult { status: FS_STATUS_SUCCESS, path: dest, bytes: 0, skipped: true, error: "" }
+    }
+    // Same-volume rename first.
+    let renamed = try {
+        std.sys.Fs.rename(from.clone(), dest.clone())?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if renamed {
+        return FsResult { status: FS_STATUS_SUCCESS, path: dest, bytes: st.size, skipped: false, error: "" }
+    }
+    // Cross-volume: copy then remove source.
+    let copied = copy_item(from.clone(), dest.clone(), .ReplaceExisting)
+    if copied.status != FS_STATUS_SUCCESS { return copied }
+    let rc = delete_recursive(from.clone())
+    if rc != FS_STATUS_SUCCESS { return fs_result_error(rc, from, "Moved copy but could not remove source") }
+    copied
+}
+
+pub fn create_folder_with_selection(parent: str, selected: Vec<FileItem>) -> FsResult needs { std.sys.Fs, WinFs, WinShell } {
+    let name = "New folder"
+    let folder = unique_available_path(parent.clone(), name.clone(), true)
+    let rc = create_folder(folder.clone())
+    if rc != FS_STATUS_SUCCESS { return fs_result_error(rc, folder, "Could not create folder") }
+    let moved: u64 = 0
+    for it in selected {
+        let dest = join_path(folder.clone(), it.name.clone())
+        let r = move_item(it.path.clone(), dest, .GenerateNewName)
+        if r.status != FS_STATUS_SUCCESS { return r }
+        moved += r.bytes
+    }
+    FsResult { status: FS_STATUS_SUCCESS, path: folder.clone(), bytes: moved, skipped: false, error: "" }
+}
+
+pub fn flatten_folder(folder: str) -> FsResult needs { std.sys.Fs, WinFs, WinShell } {
+    let entries = std.sys.Fs.list(folder.clone()) catch { std.sys.IoError { .. } => return fs_result_error(FS_STATUS_GENERIC, folder, "Could not list folder") }
+    let moved: u64 = 0
+    for e in entries {
+        let child = join_path(folder.clone(), e.name.clone())
+        let is_dir = match stat_item(child.clone()) {
+            .Some(s) => s.is_folder() && !s.is_symlink,
+            .None => false,
+        }
+        if is_dir {
+            let sub = flatten_folder(child.clone())
+            if sub.status != FS_STATUS_SUCCESS { return sub.clone() }
+            moved += sub.bytes
+            let _ = delete_recursive(child.clone())
+        } else {
+            let dest = unique_available_path(folder.clone(), e.name.clone(), false)
+            if !path_equals(child.clone(), dest.clone()) {
+                let r = move_item(child, dest, .GenerateNewName)
+                if r.status != FS_STATUS_SUCCESS { return r }
+                moved += r.bytes
+            }
+        }
+    }
+    FsResult { status: FS_STATUS_SUCCESS, path: folder.clone(), bytes: moved, skipped: false, error: "" }
+}
+
+pub fn calculate_folder_size(path: str, include_hidden: bool, max_depth: u64) -> (u64, u64) needs { std.sys.Fs, WinFs, WinShell } {
+    let total: u64 = 0
+    let count: u64 = 0
+    let stack: Vec<(str, u64)> = [(path.clone(), 0u64)]
+    while stack.len() > 0 {
+        let top = stack.pop() ?? (path.clone(), 0u64)
+        let dir = top.0
+        let depth = top.1
+        if depth > max_depth { continue }
+        let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => Vec.new() }
+        for e in entries {
+            let full = join_path(top.0.clone(), e.name.clone())
+            if e.hidden && !include_hidden { continue }
+            match e.kind {
+                .Dir => stack.push((full, depth + 1)),
+                .File => {
+                    total += item_size(full)
+                    count += 1
+                },
+                .Symlink => {},
+                .Other => {},
+            }
+        }
+    }
+    (total, count)
+}
+
+// ---------------------------------------------------------------------------
+// Recycle Bin
+// ---------------------------------------------------------------------------
+
+pub fn recycle_bin_items() -> Vec<FileItem> needs { std.sys.Fs, WinFs, WinShell } {
+    let json = win_recycle_list_json()
+    parse_recycle_json(json)
+}
+
+pub fn recycle_bin_info() -> (u64, u64) needs { std.sys.Fs, WinFs, WinShell } {
+    let json = win_recycle_info_json()
+    if json.len() == 0 { return (0, 0) }
+    let result: (u64, u64) = try {
+        let bytes = std.bytes.of_str(json)
+        let c = std.json.Cursor.new(bytes.view_of())
+        (c.u64_or("count", 0)?, c.u64_or("size", 0)?)
+    } catch { std.json.Bad { .. } => (0, 0) }
+    result
+}
+
+pub fn empty_recycle_bin() -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let rc = WinFs.empty_recycle_bin()
+    if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
+}
+
+pub fn restore_recycle_item(item: FileItem) -> FsResult needs { std.sys.Fs, WinFs, WinShell } {
+    let original = item.original_path.clone()
+    if original.len() == 0 { return fs_result_error(FS_STATUS_GENERIC, item.path, "Original path unknown") }
+    let parent = parent_path(original.clone()) ?? ".".clone()
+    std.sys.Fs.make_dir_all(parent.clone()) catch { std.sys.IoError { .. } => {} }
+    let target = if exists_safe(original.clone()) {
+        unique_available_path(parent, file_name(original.clone()), item.is_folder())
+    } else { original.clone() }
+    let r = move_item(item.path.clone(), target, .None)
+    if r.status != FS_STATUS_SUCCESS { return r }
+    if item.recycle_meta.len() > 0 {
+        let _ = std.sys.Fs.remove(item.recycle_meta.clone()) catch { std.sys.IoError { .. } => {} }
+    }
+    r
+}
+
+pub fn restore_all_recycle_items() -> (u64, u64) needs { std.sys.Fs, WinFs, WinShell } {
+    let items = recycle_bin_items()
+    let ok: u64 = 0
+    let fail: u64 = 0
+    for it in items {
+        let r = restore_recycle_item(it)
+        if r.status == FS_STATUS_SUCCESS { ok += 1 } else { fail += 1 }
+    }
+    (ok, fail)
+}
+
+// ---------------------------------------------------------------------------
+// Drives, known folders, WSL, network
+// ---------------------------------------------------------------------------
+
+pub fn drives() -> Vec<DriveInfo> needs { std.sys.Fs, WinFs, WinShell } {
+    let json = win_drives_json()
+    parse_drives_json(json)
+}
+
+pub fn drive_for_path(path: str) -> Option<DriveInfo> needs { std.sys.Fs, WinFs, WinShell } {
+    let root = path_root(path)
+    if root.len() == 0 { return .None }
+    for d in move drives() {
+        if eq_ignore_case(trim_path(d.root.clone()), trim_path(root.clone())) { return .Some(d) }
+    }
+    .None
+}
+
+pub fn drive_space(path: str) -> (u64, u64) needs { std.sys.Fs, WinFs, WinShell } {
+    let free: u64 = 0
+    let total: u64 = 0
+    let rc = WinFs.free_space(std.bytes.of_str(path), mut free, mut total)
+    if rc == 0 { (free, total) } else { (0, 0) }
+}
+
+pub fn known_folder_path(id: u32) -> str needs { std.sys.Fs, std.sys.Env, WinFs, WinShell } {
+    let p = win_known_folder(id)
+    if p.len() > 0 { return p }
+    // Fallbacks for tests / non-Windows virtual hosts.
+    if id == 0 {
+        return std.sys.Env.var("USERPROFILE") ?? "/".clone()
+    }
+    if id == 7 { return "shell:RecycleBinFolder".clone() }
+    if id == 8 { return std.sys.Env.var("LOCALAPPDATA") ?? settings_dir() }
+    if id == 9 { return std.sys.Env.var("APPDATA") ?? settings_dir() }
+    "".clone()
+}
+
+pub fn home_dir() -> str needs { std.sys.Fs, WinFs, WinShell, std.sys.Env } {
+    known_folder_path(0)
+}
+
+pub fn volume_info(root: str) -> Option<DriveInfo> needs { std.sys.Fs, WinFs, WinShell } {
+    let json = win_volume_info_json(root)
+    parse_volume_json(json)
+}
+
+pub fn format_drive(root: str) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let rc = WinShell.format_dialog(std.bytes.of_str(root))
+    if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
+}
+
+pub fn eject_drive(root: str) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let rc = WinShell.eject_drive(std.bytes.of_str(root))
+    if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
+}
+
+pub fn wsl_distros() -> Vec<WslDistro> needs { std.sys.Fs, WinFs, WinShell } {
+    let json = win_wsl_json()
+    parse_wsl_json(json)
+}
+
+pub fn network_locations() -> Vec<NetworkLocation> needs { std.sys.Fs, WinFs, WinShell } {
+    let json = win_network_json()
+    parse_network_json(json)
+}
+
+// ---------------------------------------------------------------------------
+// Shell integration, clipboard, shortcuts, watchers, ADS, links
+// ---------------------------------------------------------------------------
+
+pub fn shell_execute(path: str, verb: str, args: str, admin: bool) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let rc = WinShell.shell_execute(std.bytes.of_str(path), std.bytes.of_str(verb), std.bytes.of_str(args), admin)
+    if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
+}
+
+pub fn open_item(path: str) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    shell_execute(path, "open", "", false)
+}
+
+pub fn open_item_admin(path: str) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    shell_execute(path, "runas", "", true)
+}
+
+pub fn open_properties_dialog(path: str) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let rc = WinShell.open_properties(std.bytes.of_str(path))
+    if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
+}
+
+pub fn open_file_location(path: str) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let args = "/select,\"${path}\""
+    shell_execute("explorer.exe", "open", args, false)
+}
+
+pub fn open_terminal(path: str, admin: bool) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    if admin {
+        let args = "/K cd /d \"${path}\""
+        return shell_execute("cmd.exe", "runas", args, true)
+    }
+    let args = "/K cd /d \"${path}\""
+    shell_execute("cmd.exe", "open", args, false)
+}
+
+pub fn open_in_ide(ide_path: str, path: str) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    if ide_path.len() == 0 { return shell_execute(path, "open", "", false) }
+    shell_execute(ide_path, "open", "\"${path}\"", false)
+}
+
+pub fn clipboard_set_files(paths: Vec<str>, cut: bool) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let joined = std.text.join(paths, "\n")
+    let rc = WinShell.clipboard_set_files(std.bytes.of_str(joined), cut)
+    if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
+}
+
+pub fn clipboard_get_files() -> (Vec<str>, bool) needs { std.sys.Fs, WinFs, WinShell } {
+    win_clipboard_files()
+}
+
+pub fn clipboard_set_text(text: str) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let rc = WinShell.clipboard_set_text(std.bytes.of_str(text))
+    if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
+}
+
+pub fn clipboard_get_text() -> str needs { std.sys.Fs, WinFs, WinShell } {
+    win_clipboard_text()
+}
+
+pub fn copy_path_to_clipboard(path: str, with_quotes: bool) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    if with_quotes { clipboard_set_text(quote_path(path)) } else { clipboard_set_text(path) }
+}
+
+pub fn create_shortcut(lnk: str, target: str, args: str, desc: str, workdir: str) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let rc = WinFs.create_shortcut(std.bytes.of_str(lnk), std.bytes.of_str(target), std.bytes.of_str(args), std.bytes.of_str(desc), std.bytes.of_str(workdir))
+    if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
+}
+
+pub fn watch_start(path: str) -> u64 needs { std.sys.Fs, WinFs, WinShell } {
+    WinFs.watch_start(std.bytes.of_str(path))
+}
+
+pub fn watch_poll(handle: u64) -> Vec<WatchEvent> needs { std.sys.Fs, WinFs, WinShell } {
+    let out: Vec<WatchEvent> = []
+    if handle == 0 { return out }
+    let json = win_watch_poll(handle)
+    if json.len() == 0 { return out }
+    try {
+        let bytes = std.bytes.of_str(json)
+        let c = std.json.Cursor.new(bytes.view_of())
+        while true {
+            match c.next_elem()? {
+                .Some(e) => out.push(WatchEvent { action: e.str_or("action", "")?, path: e.str_or("path", "")? }),
+                .None => break,
+            }
+        }
+    } catch { std.json.Bad { .. } => {} }
+    out
+}
+
+pub fn watch_close(handle: u64) -> () needs { std.sys.Fs, WinFs, WinShell } {
+    if handle == 0 { return }
+    let _ = WinFs.watch_close(handle)
+}
+
+pub fn ads_list(path: str) -> Vec<str> needs { std.sys.Fs, WinFs, WinShell } {
+    win_ads_list(path)
+}
+
+pub fn ads_read(path: str) -> Vec<u8> needs { std.sys.Fs, WinFs, WinShell } {
+    win_ads_read(path)
+}
+
+pub fn ads_write(path: str, data: [u8]) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let rc = WinFs.ads_write(std.bytes.of_str(path), data)
+    if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
+}
+
+pub fn ads_delete(path: str) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let rc = WinFs.ads_delete(std.bytes.of_str(path))
+    if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
+}
+
+pub fn symlink_target(path: str) -> str needs { std.sys.Fs, WinFs, WinShell } {
+    win_symlink_target(path)
+}
+
+pub fn long_path(path: str) -> str needs { std.sys.Fs, WinFs, WinShell } {
+    win_long_path(path)
+}
+
+pub fn is_elevated() -> bool needs { std.sys.Fs, WinFs, WinShell } {
+    let rc = WinFs.is_elevated()
+    rc != 0
+}
+
+pub fn create_hardlink(link: str, target: str) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let rc = WinFs.create_hardlink(std.bytes.of_str(link), std.bytes.of_str(target))
+    if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
+}
+
+pub fn create_symlink(link: str, target: str, dir: bool) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let rc = WinFs.create_symlink(std.bytes.of_str(link), std.bytes.of_str(target), dir)
+    if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
+}
+
+pub fn security_info(path: str) -> SecurityInfo needs { std.sys.Fs, WinFs, WinShell } {
+    let json = win_security_json(path)
+    parse_security_json(json)
+}
+
+pub fn security_set_owner(path: str, sid: str) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let rc = WinShell.security_set_owner(std.bytes.of_str(path), std.bytes.of_str(sid))
+    if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
+}
+
+pub fn security_add_ace(path: str, sid: str, allow: bool) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let rc = WinShell.security_add_ace(std.bytes.of_str(path), std.bytes.of_str(sid), allow)
+    if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
+}
+
+pub fn security_remove_ace(path: str, index: u32) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let rc = WinShell.security_remove_ace(std.bytes.of_str(path), index)
+    if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
+}
+
+pub fn signature_info(path: str) -> SignatureInfo needs { std.sys.Fs, WinFs, WinShell } {
+    let json = win_signature_json(path)
+    parse_signature_json(json)
+}
+
+pub fn file_icon_rgba(path: str, size: u32) -> (Vec<u8>, u32, u32) needs { std.sys.Fs, WinFs, WinShell } {
+    let w: i32 = 0
+    let h: i32 = 0
+    let buf: Vec<u8> = Vec.filled<u8>(size.to_u64() * size.to_u64() * 4, 0)
+    let rc = WinShell.file_icon(std.bytes.of_str(path), size, mut buf, mut w, mut h)
+    if rc != 0 || w <= 0 || h <= 0 { return (Vec.new(), 0, 0) }
+    let need = w.to_u64() * h.to_u64() * 4
+    if need > buf.len() { return (Vec.new(), 0, 0) }
+    (buf[0..need].to_vec(), w.to_u32(), h.to_u32())
+}
+
+pub fn set_desktop_wallpaper(path: str) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let rc = WinShell.set_wallpaper(std.bytes.of_str(path))
+    if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
+}
+
+pub fn now_millis() -> i64 needs { std.sys.Fs, WinFs, WinShell } {
+    WinFs.now_ms()
+}

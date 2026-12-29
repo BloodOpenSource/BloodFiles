@@ -1,0 +1,415 @@
+/// File previews mirroring `ViewModels/UserControls/Previews/*` and the Info
+/// Pane: text/code/markdown/html source, image metadata (decoded through
+/// pkg/image), archive listing, folder summaries and basic shell metadata.
+namespace files
+
+pub fn preview_kind_for_name(name: str) -> PreviewKind {
+    let ext = extension_lower(name)
+    if ext.len() == 0 { return .Unsupported }
+    if is_image_name(name) {
+        if ext == ".svg" { return .Text }
+        return .Image
+    }
+    if is_video_name(name) || is_audio_name(name) { return .Media }
+    if ext == ".pdf" { return .Pdf }
+    if is_office_document_name(name) { return .Document }
+    if ext == ".md" || ext == ".markdown" || ext == ".mdown" || ext == ".mkd" { return .Markdown }
+    if ext == ".html" || ext == ".htm" || ext == ".xhtml" { return .Html }
+    if is_archive_name(name) || is_archive_extractable(name) { return .Archive }
+    if ext == ".lnk" || ext == ".url" { return .Shortcut }
+    if is_code_name(name) { return .Code }
+    if ext == ".rtf" { return .RichText }
+    if is_text_name(name) { return .Text }
+    if is_executable_name(name) { return .Shell }
+    .Basic
+}
+
+pub fn preview_kind_for_item(item: FileItem) -> PreviewKind {
+    if item.is_folder() { return .Folder }
+    preview_kind_for_name(item.name.clone())
+}
+
+pub fn is_text_preview(kind: PreviewKind) -> bool {
+    match kind {
+        .Text => true,
+        .Code => true,
+        .Markdown => true,
+        .Html => true,
+        .RichText => true,
+        _ => false,
+    }
+}
+
+fn has_utf16_bom(bytes: [u8]) -> bool {
+    if bytes.len() < 2 { return false }
+    (bytes[0] == 255 && bytes[1] == 254) || (bytes[0] == 254 && bytes[1] == 255)
+}
+
+fn looks_binary(bytes: [u8]) -> bool {
+    let n = if bytes.len() > 8192 { 8192 } else { bytes.len() }
+    let zeros: u64 = 0
+    for i in 0..n {
+        if bytes[i] == 0 { zeros += 1 }
+    }
+    zeros * 32 > n
+}
+
+fn decode_utf16(bytes: [u8], big_endian: bool) -> str {
+    let out: Vec<u8> = Vec.new()
+    let i: u64 = 2
+    while i + 1 < bytes.len() {
+        let hi = if big_endian { bytes[i] } else { bytes[i + 1] }
+        let lo = if big_endian { bytes[i + 1] } else { bytes[i] }
+        let unit = (hi.to_u32() << 8) | lo.to_u32()
+        let cp = if unit >= 0xD800 && unit <= 0xDBFF && i + 3 < bytes.len() {
+            let hi2 = if big_endian { bytes[i + 2] } else { bytes[i + 3] }
+            let lo2 = if big_endian { bytes[i + 3] } else { bytes[i + 2] }
+            let low = (hi2.to_u32() << 8) | lo2.to_u32()
+            i += 4
+            0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00)
+        } else {
+            i += 2
+            if unit >= 0xD800 && unit <= 0xDFFF { 0xFFFD } else { unit }
+        }
+        let c = cp
+        if c < 0x80 {
+            out.push(c.to_u8())
+        } else if c < 0x800 {
+            out.push((0xC0 | (c >> 6)).to_u8())
+            out.push((0x80 | (c & 0x3F)).to_u8())
+        } else if c < 0x10000 {
+            out.push((0xE0 | (c >> 12)).to_u8())
+            out.push((0x80 | ((c >> 6) & 0x3F)).to_u8())
+            out.push((0x80 | (c & 0x3F)).to_u8())
+        } else {
+            out.push((0xF0 | (c >> 18)).to_u8())
+            out.push((0x80 | ((c >> 12) & 0x3F)).to_u8())
+            out.push((0x80 | ((c >> 6) & 0x3F)).to_u8())
+            out.push((0x80 | (c & 0x3F)).to_u8())
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+fn strip_bom_utf8(bytes: [u8]) -> [u8] {
+    if bytes.len() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF {
+        return bytes[3..bytes.len()]
+    }
+    bytes
+}
+
+pub fn split_preview_lines(text: str, max_lines: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if text.len() == 0 { return out }
+    for raw in std.text.split(text, "\n") {
+        if out.len() >= max_lines { break }
+        let line = raw.clone()
+        if line.ends_with("\r") { line = line[0..(line.len() - 1)].clone() }
+        out.push(line)
+    }
+    out
+}
+
+fn basic_metadata(item: FileItem, units: SizeUnit, fmt: DateTimeFormat) -> Vec<PropertyItem> {
+    let out: Vec<PropertyItem> = []
+    out.push(PropertyItem { label: "Name", value: item.name.clone() })
+    out.push(PropertyItem { label: "Path", value: item.path.clone() })
+    out.push(PropertyItem { label: "Type", value: item.type_label() })
+    if !item.is_folder() {
+        out.push(PropertyItem { label: "Size", value: short_size(item.size, units) })
+    }
+    if item.modified_ms > 0 {
+        out.push(PropertyItem { label: "Modified", value: format_datetime(item.modified_ms, fmt) })
+    }
+    if item.created_ms > 0 {
+        out.push(PropertyItem { label: "Created", value: format_datetime(item.created_ms, fmt) })
+    }
+    out
+}
+
+/// Load a text-like preview with size and line caps.
+pub fn load_text_preview(path: str, max_bytes: u64, max_lines: u64, units: SizeUnit, fmt: DateTimeFormat) -> PreviewData needs { std.sys.Fs, WinFs, WinShell } {
+    let data = PreviewData { path: path.clone(), title: file_name(path.clone()) }
+    let item = stat_item(path.clone()) ?? FileItem { name: file_name(path.clone()), path: path.clone() }
+    data.metadata = basic_metadata(item, units, fmt)
+    let bytes = match read_bytes_opt(path.clone()) {
+        .Some(b) => b,
+        .None => {
+            data.kind = .Unsupported
+            data.message = "File could not be read".clone()
+            return data
+        },
+    }
+    let text = "".clone()
+    let encoding = "UTF-8".clone()
+    if has_utf16_bom(bytes.view_of()) {
+        let be = bytes[0] == 254
+        encoding = if be { "UTF-16 BE".clone() } else { "UTF-16 LE".clone() }
+        let slice_end = if bytes.len() > max_bytes + 2 { max_bytes + 2 } else { bytes.len() }
+        text = decode_utf16(bytes[0..slice_end].to_vec(), be)
+        data.truncated = bytes.len() > max_bytes
+    } else {
+        if looks_binary(bytes.view_of()) {
+            data.kind = .Unsupported
+            data.message = "Binary file cannot be shown as text".clone()
+            return data
+        }
+        let slice_end = if bytes.len() > max_bytes { max_bytes } else { bytes.len() }
+        data.truncated = bytes.len() > max_bytes
+        let slice = strip_bom_utf8(bytes[0..slice_end].to_vec())
+        text = std.text.from_utf8_lossy(slice)
+    }
+    data.encoding = encoding.clone()
+    data.text = text.clone()
+    data.lines = split_preview_lines(text.clone(), max_lines)
+    data.metadata.push(PropertyItem { label: "Encoding", value: encoding })
+    data.metadata.push(PropertyItem { label: "Lines", value: format_count(data.lines.len()) })
+    if data.truncated {
+        data.message = "Preview truncated".clone()
+    }
+    data
+}
+
+/// Probe an image through pkg/image (dimensions only; decoding happens on demand in the UI).
+pub fn load_image_preview(path: str, units: SizeUnit, fmt: DateTimeFormat) -> PreviewData needs { std.sys.Fs, WinFs, WinShell } {
+    let data = PreviewData { kind: .Image, path: path.clone(), title: file_name(path.clone()) }
+    let item = stat_item(path.clone()) ?? FileItem { name: file_name(path.clone()), path: path.clone() }
+    data.metadata = basic_metadata(item, units, fmt)
+    let bytes = match read_bytes_opt(path.clone()) {
+        .Some(b) => b,
+        .None => {
+            data.message = "Image could not be read".clone()
+            return data
+        },
+    }
+    let rec: Vec<u8> = Vec.filled<u8>(16, 0)
+    let rc = image.abi.c_probe(bytes.view_of(), 100_000_000, mut rec)
+    if rc == 0 {
+        data.image_width = std.bytes.load_u32_le(rec.view_of(), 0)
+        data.image_height = std.bytes.load_u32_le(rec.view_of(), 4)
+        data.metadata.push(PropertyItem { label: "Dimensions", value: "${data.image_width} x ${data.image_height}" })
+    } else {
+        data.message = "Unsupported or malformed image".clone()
+    }
+    data
+}
+
+pub fn load_media_preview(path: str, units: SizeUnit, fmt: DateTimeFormat) -> PreviewData needs { std.sys.Fs, WinFs, WinShell } {
+    let data = PreviewData { kind: .Media, path: path.clone(), title: file_name(path.clone()) }
+    let item = stat_item(path.clone()) ?? FileItem { name: file_name(path.clone()), path: path.clone() }
+    data.metadata = basic_metadata(item, units, fmt)
+    let bytes = match read_bytes_opt(path.clone()) {
+        .Some(b) => b,
+        .None => {
+            data.message = "Media file could not be read".clone()
+            return data
+        },
+    }
+    let info = parse_media_info(bytes.view_of(), file_name(path.clone()))
+    if info.format.len() > 0 { data.metadata.push(PropertyItem { label: "Format", value: info.format.clone() }) }
+    if info.codec.len() > 0 { data.metadata.push(PropertyItem { label: "Codec", value: info.codec.clone() }) }
+    if info.duration_ms > 0 { data.metadata.push(PropertyItem { label: "Duration", value: format_duration_ms(info.duration_ms) }) }
+    if info.width > 0 && info.height > 0 {
+        data.metadata.push(PropertyItem { label: "Resolution", value: "${info.width} x ${info.height}" })
+    }
+    if info.channels > 0 { data.metadata.push(PropertyItem { label: "Channels", value: "${info.channels}" }) }
+    if info.sample_rate > 0 { data.metadata.push(PropertyItem { label: "Sample rate", value: "${info.sample_rate} Hz" }) }
+    if info.bits > 0 { data.metadata.push(PropertyItem { label: "Bit depth", value: "${info.bits}-bit" }) }
+    if info.bitrate_kbps > 0 { data.metadata.push(PropertyItem { label: "Bitrate", value: "${info.bitrate_kbps} kbps" }) }
+    if info.title.len() > 0 { data.metadata.push(PropertyItem { label: "Title", value: info.title.clone() }) }
+    if info.artist.len() > 0 { data.metadata.push(PropertyItem { label: "Artist", value: info.artist.clone() }) }
+    if info.album.len() > 0 { data.metadata.push(PropertyItem { label: "Album", value: info.album.clone() }) }
+    data.message = if info.message.len() > 0 { info.message.clone() } else { "Playback uses the system player".clone() }
+    data
+}
+
+pub fn load_archive_preview(path: str, units: SizeUnit, fmt: DateTimeFormat) -> PreviewData needs { std.sys.Fs, WinFs, WinShell, std.sys.Process } {
+    let data = PreviewData { kind: .Archive, path: path.clone(), title: file_name(path.clone()) }
+    let item = stat_item(path.clone()) ?? FileItem { name: file_name(path.clone()), path: path.clone() }
+    data.metadata = basic_metadata(item, units, fmt)
+    let entries = list_archive(path)
+    data.lines = []
+    let limit = 200u64
+    for e in entries {
+        if data.lines.len() >= limit { break }
+        let suffix = if e.is_dir && !e.path.ends_with("/") { "/" } else { "" }
+        data.lines.push("${e.path}${suffix}  ${short_size(e.size, units)}")
+    }
+    data.metadata.push(PropertyItem { label: "Entries", value: format_count(entries.len()) })
+    data
+}
+
+pub fn load_pdf_preview(path: str, max_bytes: u64, max_lines: u64, units: SizeUnit, fmt: DateTimeFormat) -> PreviewData needs { std.sys.Fs, WinFs, WinShell } {
+    let data = PreviewData { kind: .Pdf, path: path.clone(), title: file_name(path.clone()) }
+    let item = stat_item(path.clone()) ?? FileItem { name: file_name(path.clone()), path: path.clone() }
+    data.metadata = basic_metadata(item, units, fmt)
+    let bytes = match read_bytes_opt(path.clone()) {
+        .Some(b) => b,
+        .None => {
+            data.message = "PDF could not be read".clone()
+            return data
+        },
+    }
+    let cap = if max_bytes > 16_777_216 { 16_777_216 } else { max_bytes }
+    let usable = if bytes.len() > cap { bytes[0..cap].to_vec() } else { bytes.clone() }
+    let extracted = extract_pdf_text(usable.view_of(), max_lines, 200_000)
+    if extracted.pages > 0 {
+        data.metadata.push(PropertyItem { label: "Pages", value: format_count(extracted.pages) })
+    }
+    if extracted.encrypted {
+        data.metadata.push(PropertyItem { label: "Encryption", value: "Encrypted".clone() })
+    }
+    data.lines = extracted.lines.clone()
+    data.text = extracted.text.clone()
+    data.message = extracted.message.clone()
+    if data.lines.len() > 0 {
+        data.metadata.push(PropertyItem { label: "Extracted lines", value: format_count(data.lines.len()) })
+        data.truncated = bytes.len() > cap
+    }
+    data
+}
+
+pub fn load_office_preview(path: str, max_lines: u64, units: SizeUnit, fmt: DateTimeFormat) -> PreviewData needs { std.sys.Fs, WinFs, WinShell } {
+    let data = PreviewData { kind: .Document, path: path.clone(), title: file_name(path.clone()) }
+    let item = stat_item(path.clone()) ?? FileItem { name: file_name(path.clone()), path: path.clone() }
+    data.metadata = basic_metadata(item, units, fmt)
+    let bytes = match read_bytes_opt(path.clone()) {
+        .Some(b) => b,
+        .None => {
+            data.message = "Document could not be read".clone()
+            return data
+        },
+    }
+    let extracted = extract_office_text(bytes.view_of(), max_lines, 200_000)
+    if extracted.format.len() > 0 {
+        data.metadata.push(PropertyItem { label: "Format", value: extracted.format.clone() })
+    }
+    data.lines = extracted.lines.clone()
+    data.text = extracted.text.clone()
+    data.message = extracted.message.clone()
+    if data.lines.len() > 0 {
+        data.metadata.push(PropertyItem { label: "Extracted lines", value: format_count(data.lines.len()) })
+    }
+    data
+}
+
+pub fn load_rtf_preview(path: str, max_bytes: u64, max_lines: u64, units: SizeUnit, fmt: DateTimeFormat) -> PreviewData needs { std.sys.Fs, WinFs, WinShell } {
+    let data = PreviewData { kind: .RichText, path: path.clone(), title: file_name(path.clone()) }
+    let item = stat_item(path.clone()) ?? FileItem { name: file_name(path.clone()), path: path.clone() }
+    data.metadata = basic_metadata(item, units, fmt)
+    let bytes = match read_bytes_opt(path.clone()) {
+        .Some(b) => b,
+        .None => {
+            data.message = "RTF could not be read".clone()
+            return data
+        },
+    }
+    let cap = if max_bytes > 8_388_608 { 8_388_608 } else { max_bytes }
+    let usable = if bytes.len() > cap { bytes[0..cap].to_vec() } else { bytes.clone() }
+    let extracted = extract_rtf_text(usable.view_of(), max_lines, 200_000)
+    data.lines = extracted.lines.clone()
+    data.text = extracted.text.clone()
+    data.message = extracted.message.clone()
+    if data.lines.len() > 0 {
+        data.metadata.push(PropertyItem { label: "Format", value: "RTF".clone() })
+        data.metadata.push(PropertyItem { label: "Extracted lines", value: format_count(data.lines.len()) })
+    }
+    data
+}
+
+pub fn load_preview(path: str, max_bytes: u64, max_lines: u64, units: SizeUnit, fmt: DateTimeFormat) -> PreviewData needs { std.sys.Fs, WinFs, WinShell, std.sys.Process } {
+    let item = match stat_item(path.clone()) {
+        .Some(i) => i,
+        .None => return PreviewData { kind: .Unsupported, path: path.clone(), title: file_name(path.clone()), message: "Item not found".clone() },
+    }
+    let kind = preview_kind_for_item(item.clone())
+    if kind == .Folder {
+        let data = PreviewData { kind: .Folder, path: path.clone(), title: item.name.clone() }
+        data.metadata = basic_metadata(item.clone(), units, fmt)
+        data.message = "Folder preview".clone()
+        return data
+    }
+    if kind == .Image { return load_image_preview(path, units, fmt) }
+    if kind == .Archive { return load_archive_preview(path, units, fmt) }
+    if kind == .Media { return load_media_preview(path, units, fmt) }
+    if kind == .Pdf { return load_pdf_preview(path, max_bytes, max_lines, units, fmt) }
+    if kind == .Document { return load_office_preview(path, max_lines, units, fmt) }
+    if kind == .RichText { return load_rtf_preview(path, max_bytes, max_lines, units, fmt) }
+    if is_text_preview(kind) {
+        let data = load_text_preview(path, max_bytes, max_lines, units, fmt)
+        if data.kind == .None { data.kind = kind }
+        return data
+    }
+    let data = PreviewData { kind, path: path.clone(), title: item.name.clone() }
+    data.metadata = basic_metadata(item.clone(), units, fmt)
+    match kind {
+        .Media => data.message = "Media preview is handled by the system player".clone(),
+        .Pdf => data.message = "No PDF preview available".clone(),
+        .Shortcut => {
+            data.message = "Shortcut".clone()
+            let target = symlink_target(path.clone())
+            if target.len() > 0 {
+                data.metadata.push(PropertyItem { label: "Target", value: target })
+            }
+        },
+        .Shell => data.message = "Executable file".clone(),
+        _ => data.message = "No preview available".clone(),
+    }
+    data
+}
+
+fn preview_meta_value(items: Vec<PropertyItem>, label: str) -> str {
+    for it in items {
+        if it.label == label { return it.value.clone() }
+    }
+    "".clone()
+}
+
+pub fn preview_summary(data: PreviewData) -> str {
+    match data.kind {
+        .Text => "Text - ${format_count(data.lines.len())} lines",
+        .Code => "Code - ${format_count(data.lines.len())} lines",
+        .Markdown => "Markdown - ${format_count(data.lines.len())} lines",
+        .Html => "HTML source - ${format_count(data.lines.len())} lines",
+        .Image => {
+            if data.image_width > 0 { "Image ${data.image_width} x ${data.image_height}" }
+            else { "Image".clone() }
+        },
+        .Archive => "Archive - ${format_count(data.lines.len())} entries",
+        .Folder => "Folder".clone(),
+        .Media => {
+            let f = preview_meta_value(data.metadata.clone(), "Format")
+            let base = if f.len() > 0 { f } else { "Media".clone() }
+            let res = preview_meta_value(data.metadata.clone(), "Resolution")
+            let dur = preview_meta_value(data.metadata.clone(), "Duration")
+            if res.len() > 0 && dur.len() > 0 { "${base} ${res} - ${dur}" }
+            else if res.len() > 0 { "${base} ${res}" }
+            else if dur.len() > 0 { "${base} - ${dur}" }
+            else { base }
+        },
+        .Pdf => if data.lines.len() > 0 { "PDF - ${format_count(data.lines.len())} lines" } else { "PDF document".clone() },
+        .Shortcut => "Shortcut".clone(),
+        .RichText => if data.lines.len() > 0 { "Rich text - ${format_count(data.lines.len())} lines" } else { "Rich text".clone() },
+        .Document => if data.lines.len() > 0 { "Document - ${format_count(data.lines.len())} lines" } else { "Document".clone() },
+        .Shell => "Executable".clone(),
+        .Unsupported => "Unsupported".clone(),
+        _ => "Basic".clone(),
+    }
+}
+
+/// Decode an image preview to RGBA8 for the UI (`image.decode_into`), bounded by pixel cap.
+pub fn decode_image_preview(path: str, max_pixels: u64) -> (Vec<u8>, u32, u32) needs { std.sys.Fs, WinFs, WinShell } {
+    let bytes = match read_bytes_opt(path) {
+        .Some(b) => b,
+        .None => return (Vec.new(), 0, 0),
+    }
+    let rec: Vec<u8> = Vec.filled<u8>(16, 0)
+    let rc = image.abi.c_probe(bytes.view_of(), max_pixels.to_u32(), mut rec)
+    if rc != 0 { return (Vec.new(), 0, 0) }
+    let w = std.bytes.load_u32_le(rec.view_of(), 0)
+    let h = std.bytes.load_u32_le(rec.view_of(), 4)
+    if w.to_u64() * h.to_u64() > max_pixels { return (Vec.new(), 0, 0) }
+    let out: Vec<u8> = Vec.new()
+    let _ = image.decode_into(bytes.view_of(), image.Caps { max_pixels }, mut out) catch { _ => return (Vec.new(), 0, 0) }
+    (out, w, h)
+}

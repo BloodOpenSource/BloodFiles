@@ -1,0 +1,645 @@
+/// Archive creation and extraction: ZIP (through pkg/zip), TAR (USTAR) and
+/// GZip (std.compress.gzip). Mirrors `IStorageArchiveService`, the Compress
+/// and Decompress dialogs and `ArchiveFormats`.
+namespace files
+
+@derive(std.Json)
+pub struct ArchiveEntry {
+    pub path: str = ""
+    pub size: u64 = 0
+    pub compressed_size: u64 = 0
+    pub is_dir: bool = false
+}
+
+pub struct ArchiveInput {
+    pub path: str = ""
+    pub data: Vec<u8> = Vec.new()
+}
+
+pub struct ArchiveExtractResult {
+    pub status: u32 = 0
+    pub files: u64 = 0
+    pub bytes: u64 = 0
+    pub dest: str = ""
+    pub error: str = ""
+}
+
+pub fn archive_extension(format: ArchiveFormat) -> str {
+    match format {
+        .Zip => ".zip",
+        .SevenZip => ".7z",
+        .Tar => ".tar",
+        .GZip => ".gz",
+    }
+}
+
+pub fn archive_format_from_name(name: str) -> Option<ArchiveFormat> {
+    let ext = extension_lower(name)
+    if ext == ".zip" { return .Some(.Zip) }
+    if ext == ".7z" { return .Some(.SevenZip) }
+    if ext == ".tar" { return .Some(.Tar) }
+    if ext == ".gz" || ext == ".tgz" { return .Some(.GZip) }
+    .None
+}
+
+pub fn can_compress(items: Vec<FileItem>) -> bool {
+    if items.len() == 0 { return false }
+    for it in items {
+        if it.kind == .Drive || it.kind == .RecycleBin || it.kind == .Network { return false }
+    }
+    true
+}
+
+pub fn can_decompress(items: Vec<FileItem>) -> bool {
+    if items.len() != 1 { return false }
+    let it = items[0]
+    if it.is_folder() { return false }
+    let ext = extension_lower(it.name.clone())
+    ext == ".zip" || ext == ".7z" || ext == ".tar" || ext == ".gz" || ext == ".tgz"
+}
+
+/// Name for a new archive from the selected items (`GenerateArchiveNameFromItems`).
+pub fn generate_archive_name(items: Vec<FileItem>, format: ArchiveFormat) -> str {
+    let ext = archive_extension(format)
+    if items.len() == 1 {
+        let stem = if items[0].is_folder() { items[0].name.clone() } else { file_stem(items[0].name.clone()) }
+        return "${stem}${ext}"
+    }
+    if items.len() > 1 {
+        let parent = parent_path(items[0].path.clone()) ?? "".clone()
+        let folder = file_name(parent)
+        if folder.len() > 0 { return "${folder}${ext}" }
+    }
+    "Archive${ext}"
+}
+
+/// Strip absolute prefixes and `..` segments from archive entry names.
+pub fn safe_entry_path(entry: str) -> str {
+    let p = normalize_separators(entry)
+    let out: Vec<str> = []
+    for part in p.split("\\") {
+        if part.len() == 0 || part == "." || part == ".." { continue }
+        // reject drive-letter components
+        if part.len() == 2 && part.byte(1) == 58 { continue }
+        out.push(part.clone())
+    }
+    std.text.join(out, "/")
+}
+
+// ---------------------------------------------------------------------------
+// ZIP
+// ---------------------------------------------------------------------------
+
+pub fn zip_create(entries: Vec<ArchiveInput>, level: CompressionLevel) -> Vec<u8> {
+    let archive = zip.Archive.new()
+    let method = if level == .None { zip.Method.Stored } else { zip.Method.Deflated }
+    for e in entries {
+        let clean = safe_entry_path(e.path.clone())
+        if clean.len() == 0 { continue }
+        let _ = archive.put(clean, e.data.view_of(), method) catch { _ => {} }
+    }
+    archive.to_bytes()
+}
+
+pub fn zip_list(bytes: [u8]) -> Vec<ArchiveEntry> {
+    let out: Vec<ArchiveEntry> = []
+    let archive = zip.Archive.from_bytes(bytes) catch { _ => return out }
+    let entries = archive.entries()
+    for e in entries {
+        let is_dir = e.path.ends_with("/") || e.path.ends_with("\\")
+        out.push(ArchiveEntry {
+            path: e.path.clone(),
+            size: e.uncompressed_size,
+            compressed_size: e.raw_compressed.len(),
+            is_dir,
+        })
+    }
+    out
+}
+
+pub fn zip_extract(bytes: [u8], dest: str, conflict: ConflictResolution) -> ArchiveExtractResult needs { std.sys.Fs, WinFs, WinShell } {
+    let res = ArchiveExtractResult { dest: dest.clone() }
+    let archive = zip.Archive.from_bytes(bytes) catch {
+        _ => {
+            res.status = FS_STATUS_GENERIC
+            res.error = "Invalid ZIP archive".clone()
+            return res
+        },
+    }
+    let entries = archive.entries()
+    let count = entries.len()
+    for i in 0..count {
+        let e = entries[i]
+        let clean = safe_entry_path(e.path.clone())
+        if clean.len() == 0 { continue }
+        let target = join_path(dest.clone(), clean.clone())
+        let is_dir = e.path.ends_with("/") || e.path.ends_with("\\")
+        if is_dir {
+            let _ = create_folder(target)
+            continue
+        }
+        let data = archive.bytes_at(i, zip.Options.default()) catch {
+            _ => {
+                res.status = FS_STATUS_GENERIC
+                res.error = "Could not decode ${e.path}"
+                return res
+            },
+        }
+        let parent = parent_path(target.clone()) ?? dest.clone()
+        let _ = std.sys.Fs.make_dir_all(parent) catch { std.sys.IoError { .. } => {} }
+        let final_path = resolve_extract_target(target, false, conflict)
+        if final_path.len() == 0 { continue }
+        let rc = write_bytes_file(final_path, data.view_of())
+        if rc != FS_STATUS_SUCCESS {
+            res.status = rc
+            res.error = "Could not write ${clean}"
+            return res
+        }
+        res.files += 1
+        res.bytes += data.len()
+    }
+    res
+}
+
+fn resolve_extract_target(target: str, is_dir: bool, conflict: ConflictResolution) -> str needs { std.sys.Fs, WinFs, WinShell } {
+    if !exists_safe(target.clone()) { return target.clone() }
+    match conflict {
+        .Skip => "".clone(),
+        .GenerateNewName => {
+            let parent = parent_path(target.clone()) ?? ".".clone()
+            unique_available_path(parent, file_name(target.clone()), is_dir)
+        },
+        .ReplaceExisting => {
+            let _ = delete_recursive(target.clone())
+            target
+        },
+        .None => "".clone(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// TAR (USTAR)
+// ---------------------------------------------------------------------------
+
+fn tar_write_octal(mut buf: Vec<u8>, offset: u64, width: u64, value: u64) {
+    let digits = width - 1
+    let v = value
+    for i in 0..digits {
+        let pos = offset + digits - 1 - i
+        buf[pos] = 48 + (v % 8).to_u8()
+        v /= 8
+    }
+    buf[offset + digits] = 0
+}
+
+fn tar_push_header(mut out: Vec<u8>, name: str, size: u64, is_dir: bool) {
+    let header: Vec<u8> = Vec.filled<u8>(512, 0)
+    let n = name.len()
+    let copy_len = if n > 100 { 100 } else { n }
+    for i in 0..copy_len { header[i] = name.byte(i) }
+    tar_write_octal(mut header, 100, 8, if is_dir { 493 } else { 420 })
+    tar_write_octal(mut header, 108, 8, 0)
+    tar_write_octal(mut header, 116, 8, 0)
+    tar_write_octal(mut header, 124, 12, size)
+    tar_write_octal(mut header, 136, 12, 0)
+    for i in 148..156 { header[i] = 32 }
+    header[156] = if is_dir { 53 } else { 48 }
+    header[257] = 117
+    header[258] = 115
+    header[259] = 116
+    header[260] = 97
+    header[261] = 114
+    header[262] = 0
+    header[263] = 48
+    header[264] = 48
+    let sum: u64 = 0
+    for i in 0..512 { sum += header[i].to_u64() }
+    tar_write_octal(mut header, 148, 7, sum)
+    header[155] = 32
+    for b in header { out.push(b) }
+}
+
+pub fn tar_create(entries: Vec<ArchiveInput>) -> Vec<u8> {
+    let out: Vec<u8> = Vec.new()
+    for e in entries {
+        let clean = safe_entry_path(e.path.clone())
+        if clean.len() == 0 { continue }
+        tar_push_header(mut out, clean.clone(), e.data.len(), false)
+        for b in e.data.view_of() { out.push(b) }
+        let pad = (512 - (e.data.len() % 512)) % 512
+        for _ in 0..pad { out.push(0) }
+    }
+    for _ in 0..1024 { out.push(0) }
+    out
+}
+
+fn parse_octal(bytes: [u8], offset: u64, len: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..len {
+        let c = bytes[offset + i]
+        if c >= 48 && c <= 55 { v = v * 8 + (c - 48).to_u64() }
+    }
+    v
+}
+
+fn cstr_trim(bytes: [u8], offset: u64, len: u64) -> str {
+    let end: u64 = len
+    let n: u64 = 0
+    while n < end && bytes[offset + n] != 0 { n += 1 }
+    if n == 0 { return "" }
+    std.text.from_utf8_lossy(bytes[offset..(offset + n)].to_vec())
+}
+
+pub fn tar_entries(bytes: [u8]) -> Vec<ArchiveEntry> {
+    let out: Vec<ArchiveEntry> = []
+    let pos: u64 = 0
+    while pos + 512 <= bytes.len() {
+        let all_zero = true
+        for i in 0..512 {
+            if bytes[pos + i] != 0 { all_zero = false; break }
+        }
+        if all_zero { break }
+        let name = cstr_trim(bytes, pos, 100)
+        let prefix = cstr_trim(bytes, pos + 345, 155)
+        let full = if prefix.len() > 0 { "${prefix}/${name}" } else { name.clone() }
+        let size = parse_octal(bytes, pos + 124, 12)
+        let typeflag = bytes[pos + 156]
+        let is_dir = typeflag == 53 || full.ends_with("/")
+        if full.len() > 0 {
+            out.push(ArchiveEntry { path: full.clone(), size, compressed_size: size, is_dir })
+        }
+        pos += 512
+        let data_blocks = (size + 511) / 512
+        pos += data_blocks * 512
+    }
+    out
+}
+
+pub fn tar_extract(bytes: [u8], dest: str, conflict: ConflictResolution) -> ArchiveExtractResult needs { std.sys.Fs, WinFs, WinShell } {
+    let res = ArchiveExtractResult { dest: dest.clone() }
+    let pos: u64 = 0
+    while pos + 512 <= bytes.len() {
+        let all_zero = true
+        for i in 0..512 {
+            if bytes[pos + i] != 0 { all_zero = false; break }
+        }
+        if all_zero { break }
+        let name = cstr_trim(bytes, pos, 100)
+        let prefix = cstr_trim(bytes, pos + 345, 155)
+        let full = if prefix.len() > 0 { "${prefix}/${name}" } else { name.clone() }
+        let size = parse_octal(bytes, pos + 124, 12)
+        let typeflag = bytes[pos + 156]
+        let is_dir = typeflag == 53 || full.ends_with("/")
+        let data_start = pos + 512
+        if data_start + size > bytes.len() { break }
+        let clean = safe_entry_path(full.clone())
+        if clean.len() > 0 {
+            let target = join_path(dest.clone(), clean.clone())
+            if is_dir {
+                let _ = std.sys.Fs.make_dir_all(target) catch { std.sys.IoError { .. } => {} }
+            } else {
+                let parent = parent_path(target.clone()) ?? dest.clone()
+                let _ = std.sys.Fs.make_dir_all(parent) catch { std.sys.IoError { .. } => {} }
+                let final_path = resolve_extract_target(target, false, conflict)
+                if final_path.len() > 0 {
+                    let rc = write_bytes_file(final_path, bytes[data_start..(data_start + size)])
+                    if rc != FS_STATUS_SUCCESS {
+                        res.status = rc
+                        res.error = "Could not write ${clean}"
+                        return res
+                    }
+                    res.files += 1
+                    res.bytes += size
+                }
+            }
+        }
+        pos = data_start + ((size + 511) / 512) * 512
+    }
+    res
+}
+
+// ---------------------------------------------------------------------------
+// GZip and unified archive operations
+// ---------------------------------------------------------------------------
+
+pub fn gzip_compress_bytes(data: [u8]) -> Vec<u8> {
+    std.compress.gzip.compress(data)
+}
+
+pub fn gzip_decompress_bytes(data: [u8], max_out: u64) -> Option<Vec<u8>> {
+    let out = std.compress.gzip.decompress(data, max_out) catch { _ => return .None }
+    .Some(out)
+}
+
+// ---------------------------------------------------------------------------
+// 7z (delegated to Windows bsdtar / tar.exe, which bundles libarchive + LZMA)
+// ---------------------------------------------------------------------------
+
+fn bsdtar_run(args: Vec<str>) -> Option<std.sys.Output> needs { std.sys.Fs, WinFs, WinShell, std.sys.Process } {
+    // Prefer Windows' bundled bsdtar (libarchive + LZMA); Git/MSYS GNU tar cannot write 7z.
+    let sys_tar = r"C:\Windows\System32\tar.exe".clone()
+    let prog = if exists_safe(sys_tar.clone()) { sys_tar } else { "tar".clone() }
+    let cmd = std.sys.command(prog)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let out = std.sys.Process.run_status(cmd) catch { _ => return .None }
+    .Some(out)
+}
+
+fn bsdtar_ok(out: std.sys.Output) -> bool {
+    match out.status {
+        .Code { code } => code == 0,
+        _ => false,
+    }
+}
+
+fn sevenzip_temp_dir(archive_path: str, suffix: str) -> str {
+    let parent = parent_path(archive_path) ?? ".".clone()
+    join_path(parent, ".bloodfiles-${suffix}-tmp")
+}
+
+fn sevenzip_create(paths: Vec<str>, archive_path: str) -> FsResult needs { std.sys.Fs, WinFs, WinShell, std.sys.Process } {
+    let tmpdir = sevenzip_temp_dir(archive_path.clone(), "7z")
+    let _ = delete_recursive(tmpdir.clone())
+    let rc_mk = try { std.sys.Fs.make_dir_all(tmpdir.clone())?; FS_STATUS_SUCCESS } catch { std.sys.IoError { .. } => FS_STATUS_GENERIC }
+    if rc_mk != FS_STATUS_SUCCESS { return fs_result_error(rc_mk, archive_path, "Could not create temporary staging directory") }
+    let names: Vec<str> = []
+    for p in paths {
+        let name = file_name(p.clone())
+        if name.len() == 0 { continue }
+        let st = stat_item(p.clone())
+        let is_dir = match st { .Some(v) => v.is_folder(), .None => false }
+        if is_dir {
+            let _ = std.sys.Fs.make_dir_all(join_path(tmpdir.clone(), name.clone())) catch { std.sys.IoError { .. } => {} }
+            let inputs = collect_archive_inputs(p.clone(), name.clone())
+            for inp in inputs {
+                let rel = safe_entry_path(inp.path.clone())
+                if rel.len() == 0 { continue }
+                let target = join_path(tmpdir.clone(), rel.clone())
+                let parent = parent_path(target.clone()) ?? tmpdir.clone()
+                let _ = std.sys.Fs.make_dir_all(parent) catch { std.sys.IoError { .. } => {} }
+                let _ = write_bytes_file(target, inp.data.view_of())
+            }
+        } else {
+            match read_bytes_opt(p.clone()) {
+                .Some(data) => { let _ = write_bytes_file(join_path(tmpdir.clone(), name.clone()), data.view_of()) },
+                .None => {},
+            }
+        }
+        names.push(name)
+    }
+    if names.len() == 0 {
+        let _ = delete_recursive(tmpdir.clone())
+        return fs_result_error(FS_STATUS_NOT_FOUND, archive_path, "Nothing to compress")
+    }
+    let args: Vec<str> = ["--format".clone(), "7zip".clone(), "-cf".clone(), archive_path.clone(), "-C".clone(), tmpdir.clone()]
+    for n in names { args.push(n.clone()) }
+    let out = bsdtar_run(args)
+    let _ = delete_recursive(tmpdir.clone())
+    match out {
+        .Some(o) => {
+            if !bsdtar_ok(o) {
+                let msg = std.text.trim(o.stderr.clone())
+                return fs_result_error(FS_STATUS_GENERIC, archive_path, if msg.len() > 0 { msg } else { "7z compression failed (requires Windows tar.exe / bsdtar)" })
+            }
+        },
+        .None => return fs_result_error(FS_STATUS_GENERIC, archive_path, "7z compression requires tar.exe (bsdtar) on PATH"),
+    }
+    let size = item_size(archive_path.clone())
+    if !exists_safe(archive_path.clone()) { return fs_result_error(FS_STATUS_GENERIC, archive_path, "7z compression produced no archive") }
+    FsResult { status: FS_STATUS_SUCCESS, path: archive_path.clone(), bytes: size, skipped: false, error: "" }
+}
+
+fn sevenzip_parse_verbose_line(line: str) -> Option<ArchiveEntry> {
+    let raw = std.text.trim_end(line)
+    if raw.len() == 0 { return .None }
+    // bsdtar -tvf: mode nlink uid gid size month day time path...
+    let fields: Vec<(u64, u64)> = []
+    let i = 0u64
+    let n = raw.len()
+    while i < n && fields.len() < 8 {
+        while i < n && (raw.byte(i) == 32 || raw.byte(i) == 9) { i += 1 }
+        if i >= n { break }
+        let start = i
+        while i < n && raw.byte(i) != 32 && raw.byte(i) != 9 { i += 1 }
+        fields.push((start, i))
+    }
+    if fields.len() < 8 { return .None }
+    let path_start = fields[7].1
+    let mut_p = path_start
+    while mut_p < n && (raw.byte(mut_p) == 32 || raw.byte(mut_p) == 9) { mut_p += 1 }
+    if mut_p >= n { return .None }
+    let path = raw[mut_p..n].clone()
+    let norm = std.text.replace(path, "\\", "/")
+    let mode = raw[fields[0].0..fields[0].1].clone()
+    let size_raw = raw[fields[4].0..fields[4].1].clone()
+    let size = std.text.parse_u64(size_raw) catch { _ => 0u64 }
+    let is_dir = (mode.len() > 0 && mode.byte(0) == 100) || norm.ends_with("/")
+    .Some(ArchiveEntry { path: norm, size, compressed_size: 0, is_dir })
+}
+
+fn sevenzip_list(path: str) -> Vec<ArchiveEntry> needs { std.sys.Fs, WinFs, WinShell, std.sys.Process } {
+    let out: Vec<ArchiveEntry> = []
+    let res = bsdtar_run(["-tvf".clone(), path.clone()])
+    let o = match res { .Some(v) => v, .None => return out }
+    if !bsdtar_ok(o) { return out }
+    for line in std.text.split(o.stdout.clone(), "\n") {
+        match sevenzip_parse_verbose_line(line) {
+            .Some(e) => out.push(e),
+            .None => {},
+        }
+    }
+    out
+}
+
+fn sevenzip_merge_dir(dir: str, rel: str, dest: str, conflict: ConflictResolution, mut res: ArchiveExtractResult) needs { std.sys.Fs, WinFs, WinShell } {
+    let entries = std.sys.Fs.list(dir.clone()) catch { std.sys.IoError { .. } => return }
+    for e in entries {
+        let child = join_path(dir.clone(), e.name.clone())
+        let child_rel = if rel.len() == 0 { e.name.clone() } else { "${rel}/${e.name}" }
+        let target = join_path(dest.clone(), child_rel.clone())
+        if e.kind == .Dir {
+            let _ = std.sys.Fs.make_dir_all(target.clone()) catch { std.sys.IoError { .. } => {} }
+            sevenzip_merge_dir(child, child_rel, dest.clone(), conflict, mut res)
+        } else if e.kind == .File {
+            let final_path = resolve_extract_target(target.clone(), false, conflict)
+            if final_path.len() == 0 { continue }
+            let parent = parent_path(final_path.clone()) ?? dest.clone()
+            let _ = std.sys.Fs.make_dir_all(parent) catch { std.sys.IoError { .. } => {} }
+            let st = stat_item(child.clone())
+            let size = match st { .Some(v) => v.size, .None => 0u64 }
+            let r = move_item(child, final_path, .ReplaceExisting)
+            if r.status == FS_STATUS_SUCCESS {
+                res.files += 1
+                res.bytes += size
+            } else {
+                res.error = if r.error.len() > 0 { r.error.clone() } else { "Could not move extracted file".clone() }
+            }
+        }
+    }
+}
+
+fn sevenzip_extract(archive_path: str, dest: str, conflict: ConflictResolution) -> ArchiveExtractResult needs { std.sys.Fs, WinFs, WinShell, std.sys.Process } {
+    let res = ArchiveExtractResult { dest: dest.clone() }
+    let _ = std.sys.Fs.make_dir_all(dest.clone()) catch { std.sys.IoError { .. } => {} }
+    let tmpdir = sevenzip_temp_dir(dest.clone(), "7z-extract")
+    let _ = delete_recursive(tmpdir.clone())
+    let _ = std.sys.Fs.make_dir_all(tmpdir.clone()) catch { std.sys.IoError { .. } => {} }
+    let out = bsdtar_run(["-xf".clone(), archive_path.clone(), "-C".clone(), tmpdir.clone()])
+    match out {
+        .Some(o) => {
+            if !bsdtar_ok(o) {
+                let msg = std.text.trim(o.stderr.clone())
+                let _ = delete_recursive(tmpdir.clone())
+                res.status = FS_STATUS_GENERIC
+                res.error = if msg.len() > 0 { msg } else { "7z extraction failed (requires Windows tar.exe / bsdtar)" }
+                return res
+            }
+        },
+        .None => {
+            let _ = delete_recursive(tmpdir.clone())
+            res.status = FS_STATUS_GENERIC
+            res.error = "7z extraction requires tar.exe (bsdtar) on PATH".clone()
+            return res
+        },
+    }
+    sevenzip_merge_dir(tmpdir.clone(), "".clone(), dest.clone(), conflict, mut res)
+    let _ = delete_recursive(tmpdir.clone())
+    if res.error.len() > 0 {
+        res.status = FS_STATUS_GENERIC
+    } else {
+        res.status = FS_STATUS_SUCCESS
+    }
+    res
+}
+
+pub fn list_archive(path: str) -> Vec<ArchiveEntry> needs { std.sys.Fs, WinFs, WinShell, std.sys.Process } {
+    let bytes = read_bytes_opt(path)
+    let data = match bytes {
+        .Some(b) => b,
+        .None => return Vec.new(),
+    }
+    let name = file_name(path)
+    let ext = extension_lower(name.clone())
+    if ext == ".7z" { return sevenzip_list(path) }
+    if ext == ".zip" { return zip_list(data.view_of()) }
+    if ext == ".tar" { return tar_entries(data.view_of()) }
+    if ext == ".tgz" || name.lower().ends_with(".tar.gz") {
+        let raw = gzip_decompress_bytes(data.view_of(), 512 * 1024 * 1024) ?? Vec.new()
+        return tar_entries(raw.view_of())
+    }
+    if ext == ".gz" {
+        let out: Vec<ArchiveEntry> = []
+        let inner = file_stem(name)
+        out.push(ArchiveEntry { path: inner, size: 0, compressed_size: data.len(), is_dir: false })
+        return out
+    }
+    Vec.new()
+}
+
+pub fn extract_archive(path: str, dest: str, conflict: ConflictResolution) -> ArchiveExtractResult needs { std.sys.Fs, WinFs, WinShell, std.sys.Process } {
+    let name0 = file_name(path.clone())
+    if extension_lower(name0.clone()) == ".7z" { return sevenzip_extract(path, dest, conflict) }
+    let bytes = match read_bytes_opt(path.clone()) {
+        .Some(b) => b,
+        .None => return ArchiveExtractResult { status: FS_STATUS_NOT_FOUND, dest: dest.clone(), error: "Archive not found".clone() },
+    }
+    let name = file_name(path.clone())
+    let ext = extension_lower(name.clone())
+    let _ = std.sys.Fs.make_dir_all(dest.clone()) catch { std.sys.IoError { .. } => {} }
+    if ext == ".zip" { return zip_extract(bytes.view_of(), dest, conflict) }
+    if ext == ".tar" { return tar_extract(bytes.view_of(), dest, conflict) }
+    if ext == ".tgz" || name.lower().ends_with(".tar.gz") {
+        let raw = gzip_decompress_bytes(bytes.view_of(), 512 * 1024 * 1024)
+        match raw {
+            .Some(r) => return tar_extract(r.view_of(), dest, conflict),
+            .None => return ArchiveExtractResult { status: FS_STATUS_GENERIC, dest: dest.clone(), error: "Invalid gzip stream".clone() },
+        }
+    }
+    if ext == ".gz" {
+        let raw = gzip_decompress_bytes(bytes.view_of(), 512 * 1024 * 1024)
+        match raw {
+            .Some(r) => {
+                let inner = file_stem(name)
+                let target = resolve_extract_target(join_path(dest.clone(), inner), false, conflict)
+                if target.len() == 0 { return ArchiveExtractResult { status: FS_STATUS_SUCCESS, dest: dest.clone() } }
+                let rc = write_bytes_file(target.clone(), r.view_of())
+                return ArchiveExtractResult { status: rc, files: if rc == FS_STATUS_SUCCESS { 1 } else { 0 }, bytes: r.len(), dest: target, error: "" }
+            },
+            .None => return ArchiveExtractResult { status: FS_STATUS_GENERIC, dest: dest.clone(), error: "Invalid gzip stream".clone() },
+        }
+    }
+    ArchiveExtractResult { status: FS_STATUS_GENERIC, dest: dest.clone(), error: "Unsupported archive format".clone() }
+}
+
+/// Recursively collect files under `root` into archive inputs with relative paths.
+pub fn collect_archive_inputs(root: str, base_name: str) -> Vec<ArchiveInput> needs { std.sys.Fs, WinFs, WinShell } {
+    let out: Vec<ArchiveInput> = []
+    let st = match stat_item(root.clone()) {
+        .Some(s) => s,
+        .None => return out,
+    }
+    if st.is_folder() {
+        let stack: Vec<(str, str)> = [(root.clone(), base_name.clone())]
+        while stack.len() > 0 {
+            let top = stack.pop() ?? (root.clone(), base_name.clone())
+            let dir = top.0
+            let rel = top.1
+            let entries = std.sys.Fs.list(dir.clone()) catch { std.sys.IoError { .. } => Vec.new() }
+            for e in entries {
+                let child = join_path(dir.clone(), e.name.clone())
+                let child_rel = "${rel}/${e.name}"
+                if e.kind == .Dir {
+                    stack.push((child, child_rel))
+                } else if e.kind == .File {
+                    match read_bytes_opt(child) {
+                        .Some(data) => out.push(ArchiveInput { path: child_rel, data }),
+                        .None => {},
+                    }
+                }
+            }
+        }
+    } else {
+        match read_bytes_opt(root) {
+            .Some(data) => out.push(ArchiveInput { path: base_name.clone(), data }),
+            .None => {},
+        }
+    }
+    out
+}
+
+/// Create an archive from selected paths and write it to `archive_path`.
+pub fn compress_paths(paths: Vec<str>, archive_path: str, format: ArchiveFormat, level: CompressionLevel) -> FsResult needs { std.sys.Fs, WinFs, WinShell, std.sys.Process } {
+    if format == .SevenZip { return sevenzip_create(paths, archive_path) }
+    let inputs: Vec<ArchiveInput> = []
+    for p in paths {
+        let name = file_name(p.clone())
+        let collected = collect_archive_inputs(p, name)
+        for c in move collected { inputs.push(c) }
+    }
+    if inputs.len() == 0 { return fs_result_error(FS_STATUS_NOT_FOUND, archive_path, "Nothing to compress") }
+    let bytes: Vec<u8> = match format {
+        .Zip => zip_create(inputs, level),
+        .Tar => tar_create(inputs),
+        .GZip => {
+            if inputs.len() == 1 && paths.len() == 1 && !item_is_folder(paths[0].clone()) {
+                gzip_compress_bytes(inputs[0].data.view_of())
+            } else {
+                let tar = tar_create(inputs)
+                gzip_compress_bytes(tar.view_of())
+            }
+        },
+        .SevenZip => return fs_result_error(FS_STATUS_GENERIC, archive_path, "7z compression is not supported"),
+    }
+    let rc = write_bytes_file(archive_path.clone(), bytes.view_of())
+    if rc != FS_STATUS_SUCCESS { return fs_result_error(rc, archive_path, "Could not write archive") }
+    FsResult { status: FS_STATUS_SUCCESS, path: archive_path.clone(), bytes: bytes.len(), skipped: false, error: "" }
+}
+
+pub fn archive_format_label(format: ArchiveFormat) -> str {
+    match format {
+        .Zip => "ZIP archive",
+        .SevenZip => "7-Zip archive",
+        .Tar => "TAR archive",
+        .GZip => "GZip archive",
+    }
+}

@@ -1,0 +1,385 @@
+/// Dialog models mirroring `src/Files.App/Dialogs/**` and the ContentDialog
+/// view models: add item, rename, delete confirmation, conflict resolution,
+/// compress/decompress, bulk rename, shortcut, folder alias, key binding,
+/// git clone, settings, properties, command palette and error dialogs.
+namespace files
+
+pub fn archive_format_options() -> Vec<str> {
+    ["ZIP", "7Z", "TAR", "GZip"]
+}
+
+pub fn archive_format_from_index(index: u64) -> ArchiveFormat {
+    match index {
+        0 => .Zip,
+        1 => .SevenZip,
+        2 => .Tar,
+        3 => .GZip,
+        _ => .Zip,
+    }
+}
+
+pub fn archive_format_index(format: ArchiveFormat) -> u64 {
+    match format {
+        .Zip => 0,
+        .SevenZip => 1,
+        .Tar => 2,
+        .GZip => 3,
+    }
+}
+
+pub fn compression_level_from_name(name: str) -> CompressionLevel {
+    let q = ascii_lower(std.text.trim(name))
+    if q == "ultra" { return .Ultra }
+    if q == "high" { return .High }
+    if q == "low" { return .Low }
+    if q == "fast" { return .Fast }
+    if q == "none" || q == "store" { return .None }
+    .Normal
+}
+
+pub fn compression_level_name(level: CompressionLevel) -> str {
+    match level {
+        .Ultra => "Ultra".clone(),
+        .High => "High".clone(),
+        .Normal => "Normal".clone(),
+        .Low => "Low".clone(),
+        .Fast => "Fast".clone(),
+        .None => "None".clone(),
+    }
+}
+
+pub fn dialog_new(kind: DialogKind) -> DialogModel {
+    let model = DialogModel { kind }
+    match kind {
+        .Rename => { model.title = "Rename".clone(); model.confirm_label = "Rename".clone() },
+        .DeleteConfirm => { model.title = "Delete".clone(); model.confirm_label = "Delete".clone() },
+        .Compress => { model.title = "Compress".clone(); model.confirm_label = "Compress".clone() },
+        .Decompress => { model.title = "Extract".clone(); model.confirm_label = "Extract".clone() },
+        .BulkRename => { model.title = "Bulk rename".clone(); model.confirm_label = "Rename".clone() },
+        .CreateShortcut => { model.title = "Create shortcut".clone(); model.confirm_label = "Create".clone() },
+        .FolderAlias => { model.title = "Folder alias".clone(); model.confirm_label = "Save".clone() },
+        .KeyBinding => { model.title = "Key binding".clone(); model.confirm_label = "Save".clone() },
+        .GitClone => { model.title = "Clone repository".clone(); model.confirm_label = "Clone".clone() },
+        .AddItem => { model.title = "New item".clone(); model.confirm_label = "Create".clone() },
+        .Settings => { model.title = "Settings".clone(); model.confirm_label = "OK".clone() },
+        .Properties => { model.title = "Properties".clone(); model.confirm_label = "OK".clone() },
+        .CommandPalette => { model.title = "Command palette".clone(); model.confirm_label = "Run".clone() },
+        .Error => { model.title = "Error".clone(); model.confirm_label = "OK".clone(); model.cancel_label = "".clone() },
+        .Conflict => { model.title = "File conflict".clone(); model.confirm_label = "Apply".clone() },
+        .PreviewPopup => { model.title = "Preview".clone(); model.confirm_label = "Close".clone(); model.cancel_label = "".clone() },
+        .CreateAlternateDataStream => { model.title = "Add alternate data stream".clone(); model.confirm_label = "Save".clone() },
+        _ => {},
+    }
+    model
+}
+
+pub fn rename_dialog(path: str) -> DialogModel {
+    let model = dialog_new(.Rename)
+    model.input = file_name(path.clone())
+    model.paths = [path.clone()]
+    model.message = "Rename ${file_name(path)}".clone()
+    model
+}
+
+pub fn new_folder_dialog(parent: str) -> DialogModel {
+    let model = dialog_new(.AddItem)
+    model.title = "New folder".clone()
+    model.input = "New folder".clone()
+    model.paths = [parent.clone()]
+    model.confirm_label = "Create".clone()
+    model
+}
+
+pub fn new_file_dialog(parent: str) -> DialogModel {
+    let model = dialog_new(.AddItem)
+    model.title = "New file".clone()
+    model.input = "New file.txt".clone()
+    model.paths = [parent.clone()]
+    model.confirm_label = "Create".clone()
+    model
+}
+
+pub fn delete_dialog(paths: Vec<str>, permanent: bool) -> DialogModel {
+    let model = dialog_new(.DeleteConfirm)
+    let n = paths.len()
+    if permanent {
+        model.title = if n == 1 { "Delete permanently?".clone() } else { "Delete ${format_count(n)} items permanently?".clone() }
+        model.message = if n == 1 {
+            "Are you sure you want to permanently delete \"${file_name(paths[0].clone())}\"? This cannot be undone.".clone()
+        } else {
+            "Are you sure you want to permanently delete these ${format_count(n)} items? This cannot be undone.".clone()
+        }
+        model.confirm_label = "Delete permanently".clone()
+    } else {
+        model.title = if n == 1 { "Recycle item?".clone() } else { "Recycle ${format_count(n)} items?".clone() }
+        model.message = if n == 1 {
+            "Send \"${file_name(paths[0].clone())}\" to the Recycle Bin?".clone()
+        } else {
+            "Send these ${format_count(n)} items to the Recycle Bin?".clone()
+        }
+        model.confirm_label = "Recycle".clone()
+    }
+    for p in paths { model.paths.push(p.clone()) }
+    model
+}
+
+pub fn conflict_dialog(source_name: str, destination: str, remaining: u64) -> DialogModel {
+    let model = dialog_new(.Conflict)
+    model.title = "File conflict".clone()
+    model.message = "\"${source_name}\" already exists in ${destination}.".clone()
+    model.input = source_name.clone()
+    model.input2 = destination.clone()
+    model.options = ["Replace", "Skip", "Keep both", "Apply to all"]
+    model.selected = 2
+    model.confirm_label = "Apply".clone()
+    model.cancel_label = "Cancel".clone()
+    if remaining > 1 {
+        model.input3 = format_count(remaining)
+    }
+    model
+}
+
+pub fn conflict_choice(model: DialogModel) -> ConflictResolution {
+    match model.selected {
+        0 => .ReplaceExisting,
+        1 => .Skip,
+        2 => .GenerateNewName,
+        _ => .None,
+    }
+}
+
+pub fn compress_dialog(paths: Vec<str>, settings: Settings) -> DialogModel {
+    let model = dialog_new(.Compress)
+    let items: Vec<FileItem> = []
+    for p in paths {
+        let name = file_name(p.clone())
+        items.push(FileItem { name: name.clone(), path: p.clone(), kind: .File })
+    }
+    let fmt = settings.archive_formats_option
+    model.options = archive_format_options()
+    model.selected = archive_format_index(fmt)
+    model.input = generate_archive_name(items, fmt)
+    model.input2 = compression_level_name(settings.archive_compression_levels_option)
+    model.paths = []
+    for p in paths { model.paths.push(p.clone()) }
+    model
+}
+
+pub fn compress_dialog_name(model: DialogModel) -> str {
+    if model.input.len() > 0 { return model.input.clone() }
+    let fmt = archive_format_from_index(model.selected)
+    "Archive${archive_extension(fmt)}".clone()
+}
+
+pub fn compress_dialog_format(model: DialogModel) -> ArchiveFormat {
+    archive_format_from_index(model.selected)
+}
+
+pub fn decompress_dialog(archive_path: str, dest_dir: str) -> DialogModel {
+    let model = dialog_new(.Decompress)
+    model.paths = [archive_path.clone()]
+    let parent = parent_path(archive_path.clone()) ?? dest_dir.clone()
+    let stem = file_stem(file_name(archive_path.clone()))
+    model.input = join_path(parent.clone(), stem.clone())
+    model.input2 = dest_dir.clone()
+    model.options = ["Extract here", "Extract to folder"]
+    model.selected = 1
+    model.message = "Extract \"${file_name(archive_path)}\"".clone()
+    model
+}
+
+pub fn shortcut_dialog(target: str, dest_dir: str) -> DialogModel {
+    let model = dialog_new(.CreateShortcut)
+    let stem = if item_is_folder_name(target.clone()) { file_name(target.clone()) } else { file_stem(file_name(target.clone())) }
+    model.input = "${stem}.lnk"
+    model.input2 = target.clone()
+    model.input3 = dest_dir.clone()
+    model.paths = [target.clone()]
+    model.message = "Create a shortcut to ${target}".clone()
+    model
+}
+
+fn item_is_folder_name(path: str) -> bool {
+    let name = file_name(path)
+    path_extension(name).len() == 0
+}
+
+pub fn bulk_rename_dialog(paths: Vec<str>) -> DialogModel {
+    let model = dialog_new(.BulkRename)
+    model.input = "%name% (%counter%)".clone()
+    model.input2 = "1".clone()
+    model.input3 = "1".clone()
+    for p in paths { model.paths.push(p.clone()) }
+    model.message = "Rename ${format_count(paths.len())} items. Tokens: %name%, %ext%, %counter%, %n%, %date%.".clone()
+    model
+}
+
+pub fn folder_alias_dialog(alias: FolderAlias) -> DialogModel {
+    let model = dialog_new(.FolderAlias)
+    model.input = alias.name.clone()
+    model.input2 = alias.path.clone()
+    model.message = "Display name and target folder".clone()
+    model
+}
+
+pub fn keybinding_dialog(action_code: str, current: str) -> DialogModel {
+    let model = dialog_new(.KeyBinding)
+    model.title = "Key binding - ${action_label(action_code.clone())}".clone()
+    model.input = current.clone()
+    model.input2 = action_code.clone()
+    model.message = "Press a key combination or type it (for example Ctrl+Shift+P)".clone()
+    model
+}
+
+pub fn git_clone_dialog(dest_dir: str) -> DialogModel {
+    let model = dialog_new(.GitClone)
+    model.input = "".clone()
+    model.input2 = dest_dir.clone()
+    model.message = "Repository URL and destination folder".clone()
+    model
+}
+
+pub fn git_branch_dialog(repo: str, branches: Vec<GitBranch>) -> DialogModel {
+    let model = dialog_new(.GitBranch)
+    model.title = "Branches".clone()
+    model.paths = [repo.clone()]
+    for b in branches {
+        let marker = if b.is_head { "* " } else { "" }
+        model.options.push("${marker}${b.name}")
+    }
+    model
+}
+
+pub fn error_dialog(title: str, message: str) -> DialogModel {
+    let model = dialog_new(.Error)
+    model.title = title.clone()
+    model.message = message.clone()
+    model
+}
+
+pub fn file_too_large_dialog(name: str, size: u64, limit: u64) -> DialogModel {
+    let model = dialog_new(.FileTooLarge)
+    model.title = "File too large".clone()
+    model.message = "\"${name}\" (${short_size(size, .Binary)}) exceeds the ${short_size(limit, .Binary)} preview limit.".clone()
+    model
+}
+
+pub fn settings_dialog(page: SettingsPage) -> DialogModel {
+    let model = dialog_new(.Settings)
+    model.title = "Settings".clone()
+    model.input = settings_page_label(page)
+    model
+}
+
+pub fn settings_page_label(page: SettingsPage) -> str {
+    match page {
+        .General => "General".clone(),
+        .Appearance => "Appearance".clone(),
+        .Layout => "Layout".clone(),
+        .Folders => "Folders".clone(),
+        .Actions => "Actions".clone(),
+        .Tags => "Tags".clone(),
+        .DevTools => "Developer tools".clone(),
+        .Advanced => "Advanced".clone(),
+        .About => "About".clone(),
+    }
+}
+
+pub fn properties_dialog(path: str) -> DialogModel {
+    let model = dialog_new(.Properties)
+    model.title = "Properties".clone()
+    model.paths = [path.clone()]
+    model.input = file_name(path.clone())
+    model
+}
+
+pub fn command_palette_dialog() -> DialogModel {
+    let model = dialog_new(.CommandPalette)
+    model.input = "".clone()
+    model
+}
+
+pub fn alternate_stream_dialog(path: str) -> DialogModel {
+    let model = dialog_new(.CreateAlternateDataStream)
+    model.title = "Add alternate data stream".clone()
+    model.message = "Stream name and text content for ${file_name(path)}".clone()
+    model.input = "stream".clone()
+    model.input2 = "".clone()
+    model.paths = [path.clone()]
+    model
+}
+
+pub fn preview_popup_dialog(path: str) -> DialogModel {
+    let model = dialog_new(.PreviewPopup)
+    model.title = file_name(path.clone())
+    model.paths = [path.clone()]
+    model.input = path.clone()
+    model
+}
+
+/// Validate dialog inputs; returns a user-facing error or none.
+pub fn validate_dialog(model: DialogModel) -> Option<str> {
+    match model.kind {
+        .Rename | .AddItem => validate_name(model.input.clone()),
+        .Compress => {
+            let name = compress_dialog_name(model.clone())
+            if name.len() == 0 { return .Some("Enter an archive name".clone()) }
+            validate_name(name)
+        },
+        .Decompress => {
+            if model.input.len() == 0 { return .Some("Enter a destination folder".clone()) }
+            .None
+        },
+        .CreateShortcut => {
+            if model.input.len() == 0 { return .Some("Enter a shortcut name".clone()) }
+            let err = validate_name(model.input.clone())
+            if err is .Some(_) { return err }
+            if model.input2.len() == 0 { return .Some("Enter a target path".clone()) }
+            .None
+        },
+        .BulkRename => {
+            if model.input.len() == 0 { return .Some("Enter a rename pattern".clone()) }
+            if model.paths.len() == 0 { return .Some("No items selected".clone()) }
+            .None
+        },
+        .FolderAlias => {
+            if model.input.len() == 0 { return .Some("Enter a display name".clone()) }
+            if model.input2.len() == 0 { return .Some("Enter a folder path".clone()) }
+            .None
+        },
+        .KeyBinding => {
+            if std.text.trim(model.input.clone()).len() == 0 { return .Some("Enter a key combination".clone()) }
+            .None
+        },
+        .GitClone => {
+            let url = std.text.trim(model.input.clone())
+            if url.len() == 0 { return .Some("Enter a repository URL".clone()) }
+            if model.input2.len() == 0 { return .Some("Enter a destination folder".clone()) }
+            .None
+        },
+        .CreateAlternateDataStream => {
+            let name = std.text.trim(model.input.clone())
+            if name.len() == 0 { return .Some("Enter a stream name".clone()) }
+            validate_name(name)
+        },
+        .Conflict => .None,
+        _ => .None,
+    }
+}
+
+pub fn dialog_to_text(model: DialogModel) -> str {
+    let out: Vec<str> = []
+    if model.title.len() > 0 { out.push(model.title.clone()) }
+    if model.message.len() > 0 { out.push(model.message.clone()) }
+    if model.input.len() > 0 { out.push("Input: ${model.input}") }
+    if model.input2.len() > 0 { out.push("Second: ${model.input2}") }
+    if model.input3.len() > 0 { out.push("Third: ${model.input3}") }
+    if model.options.len() > 0 {
+        for i in 0..model.options.len() {
+            let mark = if i == model.selected { ">" } else { " " }
+            out.push("${mark} ${model.options[i]}")
+        }
+    }
+    if model.error.len() > 0 { out.push("Error: ${model.error}") }
+    std.text.join(out, "\n")
+}

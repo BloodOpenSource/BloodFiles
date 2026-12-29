@@ -1,0 +1,587 @@
+/// Path handling mirroring `Files.App.Helpers.PathNormalization`,
+/// `Files.Shared.Helpers.PathHelpers` and `FileExtensionHelpers`.
+namespace files
+
+pub fn ascii_lower(s: str) -> str {
+    let b = std.bytes.of_str(s)
+    for i in 0..b.len() {
+        let c = b[i]
+        if c >= 65 && c <= 90 { b[i] = c + 32 }
+    }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+pub fn ascii_upper(s: str) -> str {
+    let b = std.bytes.of_str(s)
+    for i in 0..b.len() {
+        let c = b[i]
+        if c >= 97 && c <= 122 { b[i] = c - 32 }
+    }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+pub fn label_upper_first(s: str) -> str {
+    if s.len() == 0 { return "" }
+    let first = s.byte(0)
+    if first >= 97 && first <= 122 {
+        let rest = if s.len() > 1 { s[1..s.len()].clone() } else { "" }
+        let out = ""
+        out.push_byte(first - 32)
+        out.push(rest)
+        return out
+    }
+    s.clone()
+}
+
+pub fn eq_ignore_case(a: str, b: str) -> bool {
+    ascii_lower(a) == ascii_lower(b)
+}
+
+pub fn starts_with_ci(s: str, prefix: str) -> bool {
+    if prefix.len() > s.len() { return false }
+    eq_ignore_case(s[0..prefix.len()], prefix)
+}
+
+pub fn normalize_separators(p: str) -> str {
+    std.text.replace(p, "/", "\\")
+}
+
+fn is_sep_byte(c: u8) -> bool {
+    c == 92 || c == 47
+}
+
+/// Trim trailing separators, keeping roots (`C:\`, `\\server\share\`).
+pub fn trim_path(p: str) -> str {
+    let q = normalize_separators(p)
+    if q.len() == 0 { return q }
+    let bytes = std.bytes.of_str(q)
+    let mut_len = bytes.len()
+    while mut_len > 1 && is_sep_byte(bytes[mut_len - 1]) {
+        // keep drive root like C:\ and UNC share root
+        if mut_len == 3 && bytes[1] == 58 { break }
+        if mut_len >= 2 && bytes[mut_len - 2] == 58 { break }
+        if mut_len == 2 && bytes[0] == 92 && bytes[1] == 92 { break }
+        if is_unc_share_root_bytes(bytes, mut_len) { break }
+        mut_len -= 1
+    }
+    q[0..mut_len].clone()
+}
+
+fn is_unc_share_root_bytes(bytes: Vec<u8>, n: u64) -> bool {
+    if n < 2 || bytes[0] != 92 || bytes[1] != 92 { return false }
+    let slashes: u64 = 0
+    let i = 2
+    while i < n {
+        if bytes[i] == 92 {
+            slashes += 1
+            if i == n - 1 && slashes >= 2 { return true }
+        }
+        i += 1
+    }
+    false
+}
+
+/// True for `C:\`, `\\server\share\`, `\\?\Volume{...}\`, or `\`.
+pub fn is_root(p: str) -> bool {
+    let q = normalize_separators(p)
+    if q.len() == 0 { return false }
+    let t = trim_path(q)
+    let bytes = std.bytes.of_str(t)
+    if bytes.len() == 1 && bytes[0] == 92 { return true }
+    if bytes.len() == 3 && bytes[1] == 58 && bytes[2] == 92 { return true }
+    if bytes.len() == 2 && bytes[1] == 58 { return true }
+    if is_unc_root_str(t) { return true }
+    if t.starts_with("\\\\?\\") {
+        // \\?\Volume{guid}\ or \\?\C:\
+        if bytes.len() >= 3 && bytes[bytes.len() - 1] == 92 {
+            let inner = t[4..t.len()].clone()
+            return is_root(inner)
+        }
+    }
+    false
+}
+
+fn is_unc_root_str(t: str) -> bool {
+    if !t.starts_with("\\\\") { return false }
+    if t.starts_with("\\\\?\\") || t.starts_with("\\\\.\\") { return false }
+    let rest = t[2..t.len()].clone()
+    let parts = rest.split("\\")
+    if parts.len() < 2 { return false }
+    // \\server\share has exactly two non-empty parts
+    let count: u64 = 0
+    for part in parts {
+        if part.len() > 0 { count += 1 }
+    }
+    count == 2
+}
+
+pub fn is_drive_root(p: str) -> bool {
+    let q = normalize_separators(p)
+    let t = trim_path(q)
+    let b = std.bytes.of_str(t)
+    (b.len() == 2 || b.len() == 3) && b.len() >= 2 && b[1] == 58 && ((b[0] >= 65 && b[0] <= 90) || (b[0] >= 97 && b[0] <= 122))
+}
+
+pub fn is_absolute(p: str) -> bool {
+    let q = normalize_separators(p)
+    if q.len() == 0 { return false }
+    if q.starts_with("\\\\") { return true }
+    let b = std.bytes.of_str(q)
+    if b.len() >= 3 && b[1] == 58 && b[2] == 92 { return true }
+    if b.len() >= 2 && b[1] == 58 && ((b[0] >= 65 && b[0] <= 90) || (b[0] >= 97 && b[0] <= 122)) { return true }
+    b[0] == 92
+}
+
+pub fn is_unc(p: str) -> bool {
+    let q = normalize_separators(p)
+    q.starts_with("\\\\") && !q.starts_with("\\\\?\\") && !q.starts_with("\\\\.\\")
+}
+
+pub fn is_wsl_path(p: str) -> bool {
+    let q = ascii_lower(normalize_separators(p))
+    q.starts_with("\\\\wsl$\\") || q.starts_with("\\\\wsl.localhost\\")
+}
+
+pub fn is_recycle_bin_path(p: str) -> bool {
+    let q = ascii_lower(normalize_separators(p))
+    q.contains("$$recycle.bin") || q == "shell:recyclebinfolder"
+}
+
+pub fn is_library_path(p: str) -> bool {
+    ascii_lower(p).ends_with(".library-ms")
+}
+
+pub fn is_ftp_path(p: str) -> bool {
+    let q = ascii_lower(p)
+    q.starts_with("ftp://") || q.starts_with("ftps://")
+}
+
+/// Path root: `C:\`, `\\server\share\`, or empty for relative paths.
+pub fn path_root(p: str) -> str {
+    let q = normalize_separators(p)
+    if q.len() == 0 { return "" }
+    if q.starts_with("\\\\?\\") {
+        let inner = q[4..q.len()].clone()
+        let r = path_root(inner)
+        if r.len() == 0 { return "" }
+        let out = "\\\\?\\"
+        out.push(r)
+        return out
+    }
+    let b = std.bytes.of_str(q)
+    if b.len() >= 2 && b[0] == 92 && b[1] == 92 {
+        let rest = q[2..q.len()].clone()
+        let parts = rest.split("\\")
+        let server = ""
+        let share = ""
+        let found: u64 = 0
+        for part in parts {
+            if part.len() == 0 { continue }
+            if found == 0 { server = part.clone() }
+            else if found == 1 { share = part.clone() }
+            found += 1
+            if found >= 2 { break }
+        }
+        if found == 0 { return "\\\\" }
+        if found == 1 { return "\\\\${server}\\" }
+        return "\\\\${server}\\${share}\\"
+    }
+    if b.len() >= 2 && b[1] == 58 {
+        let drive = b[0]
+        let up = if drive >= 97 && drive <= 122 { drive - 32 } else { drive }
+        let out = ""
+        if up < 128 { out.push_byte(up) }
+        out.push(":\\")
+        return out
+    }
+    if b[0] == 92 { return "\\" }
+    ""
+}
+
+/// Resolve `.` and `..`, collapse separators, normalize drive-letter case.
+pub fn normalize_path(p: str) -> str {
+    if p.len() == 0 { return "" }
+    let q = normalize_separators(p)
+    let prefix = ""
+    let body = q.clone()
+    if q.starts_with("\\\\?\\") {
+        prefix = "\\\\?\\"
+        body = q[4..q.len()].clone()
+    }
+    let root = path_root(body)
+    let is_abs = root.len() > 0
+    let drive = ""
+    if is_abs {
+        drive = root.clone()
+        if body.len() > root.len() {
+            body = body[root.len()..body.len()].clone()
+        } else {
+            body = ""
+        }
+    }
+    let parts = body.split("\\")
+    let stack: Vec<str> = []
+    for part in parts {
+        if part.len() == 0 || part == "." { continue }
+        if part == ".." {
+            if stack.len() > 0 { let _ = stack.pop() catch { std.NotFound { .. } => "" } }
+            else if !is_abs { stack.push("..".clone()) }
+            continue
+        }
+        stack.push(part.clone())
+    }
+    let out = prefix.clone()
+    out.push(drive)
+    let n = stack.len()
+    for i in 0..n {
+        if i > 0 { out.push("\\") }
+        out.push(stack[i])
+    }
+    if out.len() == 0 { return ".".clone() }
+    if is_abs && !out.ends_with("\\") && n == 0 && drive.len() > 0 { return out }
+    out
+}
+
+/// Parent directory, or None for a root.
+pub fn parent_path(p: str) -> Option<str> {
+    let q = trim_path(normalize_path(p))
+    if q.len() == 0 || is_root(q) { return .None }
+    if is_drive_root(q) { return .None }
+    if is_unc_root_str(q) { return .None }
+    let b = std.bytes.of_str(q)
+    let i = b.len()
+    while i > 0 {
+        i -= 1
+        if is_sep_byte(b[i]) {
+            let head = q[0..i].clone()
+            if head.len() == 2 && head.byte(1) == 58 {
+                head.push("\\")
+                return .Some(head)
+            }
+            if head.len() == 0 { return .Some("\\".clone()) }
+            if head.starts_with("\\\\") && head.len() >= 2 {
+                // keep UNC root with trailing slash if it is \\server\share
+                let root = path_root(q)
+                if head.len() < root.len() {
+                    return .Some(root)
+                }
+            }
+            return .Some(head)
+        }
+    }
+    .None
+}
+
+pub fn file_name(p: str) -> str {
+    let q = trim_path(normalize_separators(p))
+    if q.len() == 0 || is_root(q) { return "" }
+    let b = std.bytes.of_str(q)
+    let i = b.len()
+    while i > 0 {
+        i -= 1
+        if is_sep_byte(b[i]) {
+            if i + 1 >= b.len() { return "" }
+            return q[(i + 1)..q.len()].clone()
+        }
+    }
+    q.clone()
+}
+
+pub fn path_extension(name_or_path: str) -> str {
+    let name = file_name(name_or_path)
+    if name.len() == 0 { return "" }
+    let b = std.bytes.of_str(name)
+    let i = b.len()
+    while i > 0 {
+        i -= 1
+        if b[i] == 46 {
+            if i == 0 { return "" }
+            if i + 1 >= b.len() { return "" }
+            return name[i..b.len()].clone()
+        }
+    }
+    ""
+}
+
+pub fn file_stem(name_or_path: str) -> str {
+    let name = file_name(name_or_path)
+    if name.len() == 0 { return "" }
+    let ext = path_extension(name)
+    if ext.len() == 0 || ext.len() >= name.len() { return name.clone() }
+    name[0..(name.len() - ext.len())].clone()
+}
+
+pub fn without_extension(name_or_path: str) -> str {
+    let name = file_name(name_or_path)
+    let ext = path_extension(name)
+    if ext.len() == 0 || ext.len() >= name.len() { return name.clone() }
+    name[0..(name.len() - ext.len())].clone()
+}
+
+pub fn with_extension(name_or_path: str, ext: str) -> str {
+    let stem = without_extension(name_or_path)
+    if ext.len() == 0 { return stem }
+    if ext.byte(0) == 46 { "${stem}${ext}" } else { "${stem}.${ext}" }
+}
+
+pub fn extension_lower(name_or_path: str) -> str {
+    ascii_lower(path_extension(name_or_path))
+}
+
+pub fn join_path(base: str, child: str) -> str {
+    if child.len() == 0 { return base.clone() }
+    if base.len() == 0 { return child.clone() }
+    let c = normalize_separators(child)
+    if is_absolute(c) { return c }
+    let b = normalize_separators(base)
+    if b.ends_with("\\") { "${b}${c}" } else { "${b}\\${c}" }
+}
+
+pub fn combine_path(folder: str, name: str) -> str {
+    if folder.len() == 0 { return name.clone() }
+    if is_absolute(name) {
+        let r = path_root(name)
+        let trimmed_name = trim_path(name)
+        if r.len() > 0 && trimmed_name.len() <= r.len() { return r }
+    }
+    join_path(folder, name)
+}
+
+pub fn quote_path(p: str) -> str {
+    "\"${p}\""
+}
+
+pub fn strip_quotes(s: str) -> str {
+    let t = std.text.trim(s)
+    if t.len() >= 2 && t.byte(0) == 34 && t.byte(t.len() - 1) == 34 {
+        return t[1..(t.len() - 1)].clone()
+    }
+    t
+}
+
+pub fn relative_path(base: str, target: str) -> str {
+    let b = trim_path(normalize_path(base))
+    let t = trim_path(normalize_path(target))
+    if eq_ignore_case(b, t) { return "".clone() }
+    let prefix = if b.ends_with("\\") { b.clone() } else { "${b}\\" }
+    if t.len() > prefix.len() && starts_with_ci(t, prefix) {
+        return t[prefix.len()..t.len()].clone()
+    }
+    t
+}
+
+pub fn path_equals(a: str, b: str) -> bool {
+    eq_ignore_case(trim_path(normalize_path(a)), trim_path(normalize_path(b)))
+}
+
+pub fn is_under(path: str, dir: str) -> bool {
+    let p = trim_path(normalize_path(path))
+    let d = trim_path(normalize_path(dir))
+    if eq_ignore_case(p, d) { return true }
+    let prefix = if d.ends_with("\\") { d.clone() } else { "${d}\\" }
+    starts_with_ci(p, prefix)
+}
+
+/// Breadcrumb segments for the address bar.
+pub fn breadcrumbs(p: str) -> Vec<PathCrumb> {
+    let q = trim_path(normalize_path(p))
+    let crumbs: Vec<PathCrumb> = []
+    if q.len() == 0 { return crumbs }
+    let root = path_root(q)
+    if root.len() == 0 {
+        // relative path
+        let acc = ""
+        for part in q.split("\\") {
+            if part.len() == 0 { continue }
+            acc = if acc.len() == 0 { part.clone() } else { "${acc}\\${part}" }
+            crumbs.push(PathCrumb { name: part.clone(), path: acc.clone(), is_root: false })
+        }
+        return crumbs
+    }
+    if is_drive_root(q) {
+        let name = q[0..2].clone()
+        crumbs.push(PathCrumb { name, path: root.clone(), is_root: true })
+        return crumbs
+    }
+    if is_unc(q) {
+        let r = trim_path(root)
+        crumbs.push(PathCrumb { name: r.clone(), path: root.clone(), is_root: true })
+    } else {
+        let name = root.clone()
+        crumbs.push(PathCrumb { name: name.clone(), path: root.clone(), is_root: true })
+    }
+    let rest = if q.len() > root.len() { q[root.len()..q.len()].clone() } else { "" }
+    if rest.len() == 0 { return crumbs }
+    let acc = root.clone()
+    for part in rest.split("\\") {
+        if part.len() == 0 { continue }
+        acc = if acc.ends_with("\\") { "${acc}${part}" } else { "${acc}\\${part}" }
+        crumbs.push(PathCrumb { name: part.clone(), path: acc.clone(), is_root: false })
+    }
+    crumbs
+}
+
+pub fn split_components(p: str) -> Vec<str> {
+    let q = normalize_separators(p)
+    let parts: Vec<str> = []
+    for part in q.split("\\") {
+        if part.len() > 0 { parts.push(part.clone()) }
+    }
+    parts
+}
+
+/// Validate a Windows file or folder name; returns an error message on failure.
+pub fn validate_name(name: str) -> Option<str> {
+    if name.len() == 0 { return .Some("The file name cannot be empty.".clone()) }
+    if name == "." || name == ".." { return .Some("The file name cannot be '.' or '..'.".clone()) }
+    if name.len() > 255 { return .Some("The file name is too long.".clone()) }
+    let b = std.bytes.of_str(name)
+    for i in 0..b.len() {
+        let c = b[i]
+        if c < 32 { return .Some("The file name contains a control character.".clone()) }
+        if c == 60 || c == 62 || c == 58 || c == 34 || c == 47 || c == 92 || c == 124 || c == 63 || c == 42 {
+            return .Some("The file name contains a character that is not allowed.".clone())
+        }
+    }
+    let last = b[b.len() - 1]
+    if last == 32 || last == 46 { return .Some("The file name cannot end with a space or a period.".clone()) }
+    let stem = without_extension(name)
+    let upper = ascii_upper(stem)
+    let reserved = upper == "CON" || upper == "PRN" || upper == "AUX" || upper == "NUL"
+        || upper == "COM1" || upper == "COM2" || upper == "COM3" || upper == "COM4" || upper == "COM5"
+        || upper == "COM6" || upper == "COM7" || upper == "COM8" || upper == "COM9"
+        || upper == "LPT1" || upper == "LPT2" || upper == "LPT3" || upper == "LPT4" || upper == "LPT5"
+        || upper == "LPT6" || upper == "LPT7" || upper == "LPT8" || upper == "LPT9"
+    if reserved { return .Some("The file name is a reserved device name.".clone()) }
+    .None
+}
+
+/// "photo (2).png" / "Folder (2)" conflict name.
+pub fn numbered_name(desired: str, is_folder: bool, n: u64) -> str {
+    if n <= 1 { return desired.clone() }
+    if is_folder { return "${desired} (${n})" }
+    let stem = without_extension(desired)
+    let ext = path_extension(desired)
+    "${stem} (${n})${ext}"
+}
+
+/// Next free name among taken names, starting at "name (2)".
+pub fn unique_name(desired: str, is_folder: bool, taken: Vec<str>) -> str {
+    let candidate = desired.clone()
+    let n: u64 = 2
+    loop {
+        let found = false
+        for t in taken {
+            if eq_ignore_case(t, candidate) { found = true; break }
+        }
+        if !found { return candidate }
+        candidate = numbered_name(desired, is_folder, n)
+        n += 1
+    }
+}
+
+pub fn is_archive_name(name: str) -> bool {
+    let ext = extension_lower(name)
+    ext == ".zip" || ext == ".7z" || ext == ".tar" || ext == ".gz" || ext == ".tgz"
+        || ext == ".rar" || ext == ".bz2" || ext == ".xz" || ext == ".iso" || ext == ".cab"
+}
+
+pub fn is_archive_extractable(name: str) -> bool {
+    let ext = extension_lower(name)
+    ext == ".zip" || ext == ".tar" || ext == ".gz" || ext == ".tgz"
+}
+
+pub fn is_image_name(name: str) -> bool {
+    let ext = extension_lower(name)
+    ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".jfif" || ext == ".bmp" || ext == ".gif"
+        || ext == ".tif" || ext == ".tiff" || ext == ".webp" || ext == ".jxr" || ext == ".ico" || ext == ".avif"
+}
+
+pub fn is_video_name(name: str) -> bool {
+    let ext = extension_lower(name)
+    ext == ".mp4" || ext == ".mkv" || ext == ".mov" || ext == ".avi" || ext == ".wmv" || ext == ".webm"
+        || ext == ".m4v" || ext == ".mpg" || ext == ".mpeg" || ext == ".3gp"
+}
+
+pub fn is_audio_name(name: str) -> bool {
+    let ext = extension_lower(name)
+    ext == ".mp3" || ext == ".flac" || ext == ".wav" || ext == ".m4a" || ext == ".aac" || ext == ".ogg"
+        || ext == ".opus" || ext == ".wma" || ext == ".alac" || ext == ".aiff"
+}
+
+pub fn is_code_name(name: str) -> bool {
+    let ext = extension_lower(name)
+    ext == ".rs" || ext == ".c" || ext == ".h" || ext == ".cpp" || ext == ".hpp" || ext == ".cs" || ext == ".js"
+        || ext == ".ts" || ext == ".tsx" || ext == ".jsx" || ext == ".py" || ext == ".java" || ext == ".go"
+        || ext == ".blood" || ext == ".rb" || ext == ".php" || ext == ".swift" || ext == ".kt" || ext == ".sh"
+        || ext == ".ps1" || ext == ".bat" || ext == ".cmd" || ext == ".json" || ext == ".toml" || ext == ".yaml"
+        || ext == ".yml" || ext == ".xml" || ext == ".css" || ext == ".scss" || ext == ".sql" || ext == ".ini"
+}
+
+pub fn is_text_name(name: str) -> bool {
+    let ext = extension_lower(name)
+    ext == ".txt" || ext == ".log" || ext == ".md" || ext == ".markdown" || ext == ".csv" || ext == ".tsv"
+        || ext == ".rtf" || ext == ".nfo" || ext == ".cfg" || ext == ".conf" || ext == ".env"
+}
+
+pub fn is_shortcut_name(name: str) -> bool {
+    extension_lower(name) == ".lnk"
+}
+
+pub fn is_library_name(name: str) -> bool {
+    extension_lower(name) == ".library-ms"
+}
+
+pub fn is_executable_name(name: str) -> bool {
+    let ext = extension_lower(name)
+    ext == ".exe" || ext == ".msi" || ext == ".bat" || ext == ".cmd" || ext == ".com" || ext == ".ps1" || ext == ".vbs"
+}
+
+pub fn is_font_name(name: str) -> bool {
+    let ext = extension_lower(name)
+    ext == ".ttf" || ext == ".otf" || ext == ".ttc" || ext == ".woff" || ext == ".woff2"
+}
+
+pub fn is_dotfile(name: str) -> bool {
+    name.len() > 1 && name.byte(0) == 46
+}
+
+/// MIME type lookup used by previews, file type columns and drag/drop.
+pub fn mime_for_name(name: str) -> str {
+    let ext = extension_lower(name)
+    if ext == ".txt" || ext == ".log" || ext == ".md" || ext == ".csv" || ext == ".nfo" { return "text/plain" }
+    if ext == ".html" || ext == ".htm" { return "text/html" }
+    if ext == ".css" { return "text/css" }
+    if ext == ".js" || ext == ".mjs" { return "text/javascript" }
+    if ext == ".json" { return "application/json" }
+    if ext == ".xml" { return "application/xml" }
+    if ext == ".pdf" { return "application/pdf" }
+    if ext == ".png" { return "image/png" }
+    if ext == ".jpg" || ext == ".jpeg" || ext == ".jfif" { return "image/jpeg" }
+    if ext == ".gif" { return "image/gif" }
+    if ext == ".bmp" { return "image/bmp" }
+    if ext == ".webp" { return "image/webp" }
+    if ext == ".svg" { return "image/svg+xml" }
+    if ext == ".ico" { return "image/x-icon" }
+    if ext == ".tif" || ext == ".tiff" { return "image/tiff" }
+    if ext == ".mp3" { return "audio/mpeg" }
+    if ext == ".wav" { return "audio/wav" }
+    if ext == ".flac" { return "audio/flac" }
+    if ext == ".ogg" { return "audio/ogg" }
+    if ext == ".mp4" { return "video/mp4" }
+    if ext == ".mkv" { return "video/x-matroska" }
+    if ext == ".avi" { return "video/x-msvideo" }
+    if ext == ".mov" { return "video/quicktime" }
+    if ext == ".webm" { return "video/webm" }
+    if ext == ".zip" { return "application/zip" }
+    if ext == ".7z" { return "application/x-7z-compressed" }
+    if ext == ".rar" { return "application/vnd.rar" }
+    if ext == ".tar" { return "application/x-tar" }
+    if ext == ".gz" || ext == ".tgz" { return "application/gzip" }
+    if ext == ".exe" || ext == ".dll" { return "application/vnd.microsoft.portable-executable" }
+    if ext == ".lnk" { return "application/x-ms-shortcut" }
+    if ext == ".ttf" { return "font/ttf" }
+    if ext == ".otf" { return "font/otf" }
+    if ext == ".woff2" { return "font/woff2" }
+    "application/octet-stream"
+}

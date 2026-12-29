@@ -1,0 +1,270 @@
+/// File tags, tag registry persistence and path assignments
+/// (`IFileTagsService`, `FileTagsSettingsService`, `TagViewModel`).
+namespace files
+
+@derive(std.Json, Show)
+pub struct TagStore {
+    pub tags: Vec<Tag> = Vec.new()
+    pub assignments: Vec<TagAssignment> = Vec.new()
+    pub next_id: u64 = 1
+}
+
+pub fn tag_palette() -> [str; 12] {
+    [
+        "#E81123", "#F7630C", "#FFB900", "#107C10", "#00B294", "#0078D4",
+        "#886CE4", "#E3008C", "#7A7574", "#5D5A58", "#744DA9", "#0099BC",
+    ]
+}
+
+pub fn default_tags() -> Vec<Tag> {
+    let tags: Vec<Tag> = []
+    tags.push(Tag { name: "Important".clone(), color: "#E81123".clone(), uid: "tag-1".clone() })
+    tags.push(Tag { name: "Work".clone(), color: "#0078D4".clone(), uid: "tag-2".clone() })
+    tags.push(Tag { name: "Personal".clone(), color: "#107C10".clone(), uid: "tag-3".clone() })
+    tags.push(Tag { name: "To-do".clone(), color: "#F7630C".clone(), uid: "tag-4".clone() })
+    tags.push(Tag { name: "Archive".clone(), color: "#7A7574".clone(), uid: "tag-5".clone() })
+    tags
+}
+
+pub fn new_tag_store() -> TagStore {
+    TagStore { tags: default_tags(), assignments: Vec.new(), next_id: 6 }
+}
+
+pub fn normalize_color(color: str) -> str {
+    let c = std.text.trim(color)
+    if c.len() == 0 { return "#0078D4".clone() }
+    let hex = if c.byte(0) == 35 { c[1..c.len()].clone() } else { c.clone() }
+    let is_hex = hex.len() == 6 || hex.len() == 8
+    let valid = is_hex
+    if is_hex {
+        let b = std.bytes.of_str(hex)
+        for i in 0..b.len() {
+            let ch = b[i]
+            let ok = (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 70) || (ch >= 97 && ch <= 102)
+            if !ok { valid = false; break }
+        }
+    }
+    if !valid { return "#0078D4".clone() }
+    "#${ascii_upper(hex)}"
+}
+
+pub fn color_to_rgb(color: str) -> u32 {
+    let c = normalize_color(color)
+    let hex = if c.byte(0) == 35 { c[1..c.len()].clone() } else { c.clone() }
+    let v: u32 = 0
+    let b = std.bytes.of_str(hex)
+    let n = if b.len() >= 6 { b.len() - 6 } else { 0 }
+    for i in n..b.len() {
+        let ch = b[i]
+        let d: u32 = if ch >= 48 && ch <= 57 { (ch - 48).to_u32() }
+            else if ch >= 65 && ch <= 70 { (ch - 55).to_u32() }
+            else if ch >= 97 && ch <= 102 { (ch - 87).to_u32() }
+            else { 0 }
+        v = (v << 4) | d
+    }
+    v
+}
+
+fn path_key(path: str) -> str {
+    ascii_lower(trim_path(normalize_path(path)))
+}
+
+pub fn find_tag(store: TagStore, uid: str) -> Option<Tag> {
+    for t in store.tags {
+        if t.uid == uid { return .Some(t.clone()) }
+    }
+    .None
+}
+
+pub fn find_tag_by_name(store: TagStore, name: str) -> Option<Tag> {
+    let wanted = ascii_lower(std.text.trim(name))
+    for t in store.tags {
+        if ascii_lower(t.name) == wanted { return .Some(t.clone()) }
+    }
+    .None
+}
+
+/// Create a tag with a fresh uid; duplicate names get a numeric suffix.
+pub fn create_tag(mut store: TagStore, name: str, color: str) -> Tag {
+    let base = std.text.trim(name)
+    let final_name = if base.len() > 0 { base.clone() } else { "Tag".clone() }
+    let suffix: u64 = 2
+    loop {
+        let clash = false
+        for t in store.tags {
+            if ascii_lower(t.name) == ascii_lower(final_name) { clash = true; break }
+        }
+        if !clash { break }
+        final_name = "${base} (${suffix})"
+        suffix += 1
+    }
+    let uid = "tag-${store.next_id}"
+    store.next_id += 1
+    let tag = Tag { name: final_name, color: normalize_color(color), uid: uid.clone() }
+    store.tags.push(tag.clone())
+    tag
+}
+
+pub fn edit_tag(mut store: TagStore, uid: str, name: str, color: str) -> bool {
+    for i in 0..store.tags.len() {
+        if store.tags[i].uid == uid {
+            let n = std.text.trim(name)
+            if n.len() > 0 { store.tags[i].name = n.clone() }
+            store.tags[i].color = normalize_color(color)
+            return true
+        }
+    }
+    false
+}
+
+pub fn delete_tag(mut store: TagStore, uid: str) -> bool {
+    let found = false
+    let kept: Vec<Tag> = []
+    let old_tags = store.tags.clone()
+    for t in move old_tags {
+        if t.uid == uid { found = true } else { kept.push(t) }
+    }
+    store.tags = kept
+    if found {
+        let old_assign = store.assignments.clone()
+        let kept_assign: Vec<TagAssignment> = []
+        for a in move old_assign {
+            let kept_uids: Vec<str> = []
+            for u in a.uids {
+                if u != uid { kept_uids.push(u.clone()) }
+            }
+            if kept_uids.len() > 0 {
+                kept_assign.push(TagAssignment { path: a.path.clone(), uids: kept_uids })
+            }
+        }
+        store.assignments = kept_assign
+    }
+    found
+}
+
+pub fn tags_for_path(store: TagStore, path: str) -> Vec<Tag> {
+    let key = path_key(path)
+    let out: Vec<Tag> = []
+    for a in store.assignments {
+        if a.path == key {
+            for uid in a.uids {
+                match find_tag(store, uid) {
+                    .Some(t) => out.push(t),
+                    .None => {},
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn tag_uids_for_path(store: TagStore, path: str) -> Vec<str> {
+    let key = path_key(path)
+    for a in store.assignments {
+        if a.path == key { return a.uids.clone() }
+    }
+    Vec.new()
+}
+
+pub fn set_tags(mut store: TagStore, path: str, uids: Vec<str>) -> () {
+    let key = path_key(path)
+    let clean: Vec<str> = []
+    for u in uids {
+        if find_tag(store.clone(), u.clone()) is .Some(_) && !clean.contains(u.clone()) { clean.push(u.clone()) }
+    }
+    let old_assign = store.assignments.clone()
+    let next: Vec<TagAssignment> = []
+    let mut_replaced = false
+    for a in move old_assign {
+        if a.path == key {
+            if clean.len() > 0 {
+                next.push(TagAssignment { path: key.clone(), uids: clean.clone() })
+            }
+            mut_replaced = true
+        } else {
+            next.push(a)
+        }
+    }
+    if !mut_replaced && clean.len() > 0 {
+        next.push(TagAssignment { path: key.clone(), uids: clean })
+    }
+    store.assignments = next
+}
+
+pub fn add_tag_to_path(mut store: TagStore, path: str, uid: str) -> bool {
+    if find_tag(store, uid.clone()) is .None { return false }
+    let uids = tag_uids_for_path(store, path.clone())
+    if !uids.contains(uid.clone()) { uids.push(uid.clone()) }
+    set_tags(mut store, path, uids)
+    true
+}
+
+pub fn remove_tag_from_path(mut store: TagStore, path: str, uid: str) -> bool {
+    let uids = tag_uids_for_path(store, path.clone())
+    let found = false
+    let kept: Vec<str> = []
+    for u in uids {
+        if u == uid { found = true } else { kept.push(u.clone()) }
+    }
+    if found { set_tags(mut store, path, kept) }
+    found
+}
+
+pub fn toggle_tag_on_path(mut store: TagStore, path: str, uid: str) -> bool {
+    let uids = tag_uids_for_path(store, path.clone())
+    if uids.contains(uid.clone()) {
+        let _ = remove_tag_from_path(mut store, path, uid)
+        false
+    } else {
+        let _ = add_tag_to_path(mut store, path, uid)
+        true
+    }
+}
+
+pub fn paths_for_tag(store: TagStore, uid: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in store.assignments {
+        for u in a.uids {
+            if u == uid {
+                out.push(a.path.clone())
+                break
+            }
+        }
+    }
+    out
+}
+
+pub fn tag_count_for_path(store: TagStore, path: str) -> u64 {
+    tag_uids_for_path(store, path).len()
+}
+
+pub fn export_store_json(store: TagStore) -> str {
+    std.json.encode(store)
+}
+
+pub fn import_store_json(text: str) -> TagStore {
+    let parsed: TagStore = std.json.decode(text) catch {
+        std.json.Bad { .. } => return new_tag_store(),
+    }
+    if parsed.next_id == 0 {
+        let max_id: u64 = parsed.tags.len() + 1
+        parsed.next_id = max_id
+    }
+    parsed
+}
+
+pub fn save_store(path: str, store: TagStore) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    match parent_path(path) {
+        .Some(dir) => std.sys.Fs.make_dir_all(dir)?,
+        .None => {},
+    }
+    std.sys.write_text(path, export_store_json(store))?
+}
+
+pub fn load_store(path: str) -> TagStore needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return new_tag_store(),
+        std.Malformed { .. } => return new_tag_store(),
+    }
+    import_store_json(text)
+}

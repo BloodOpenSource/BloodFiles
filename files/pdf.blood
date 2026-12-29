@@ -1,0 +1,317 @@
+/// Lightweight PDF text extraction for the Preview pane: walks content streams
+/// (uncompressed or FlateDecode via std.compress.deflate), decodes literal and
+/// hex strings, and turns text-positioning operators into line breaks.
+namespace files
+
+pub struct PdfTextResult {
+    pub ok: bool = false
+    pub encrypted: bool = false
+    pub pages: u64 = 0
+    pub lines: Vec<str> = Vec.new()
+    pub text: str = ""
+    pub message: str = ""
+}
+
+fn pdf_find(hay: [u8], start: u64, needle: [u8]) -> Option<u64> {
+    if needle.len() == 0 || start >= hay.len() || hay.len() - start < needle.len() { return .None }
+    let last = hay.len() - needle.len()
+    let i = start
+    while i <= last {
+        let ok = true
+        for j in 0..needle.len() {
+            if hay[i + j] != needle[j] {
+                ok = false
+                break
+            }
+        }
+        if ok { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+fn pdf_find_str(hay: [u8], start: u64, needle: str) -> Option<u64> {
+    let nb = std.bytes.of_str(needle)
+    pdf_find(hay, start, nb.view_of())
+}
+
+fn pdf_is_alpha(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+fn pdf_is_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 12 || b == 0
+}
+
+fn pdf_hex_val(b: u8) -> i32 {
+    if b >= 48 && b <= 57 { return (b - 48).to_i32() }
+    if b >= 65 && b <= 70 { return (b - 55).to_i32() }
+    if b >= 97 && b <= 102 { return (b - 87).to_i32() }
+    -1
+}
+
+fn pdf_count_pages(bytes: [u8]) -> u64 {
+    let count = 0u64
+    let pos = 0u64
+    while true {
+        let at = match pdf_find_str(bytes, pos, "/Type") {
+            .Some(v) => v,
+            .None => break,
+        }
+        let i = at + 5
+        let j = i
+        while j < bytes.len() && pdf_is_space(bytes[j]) { j += 1 }
+        if j + 5 <= bytes.len() && bytes[j] == 47 && bytes[j + 1] == 80 && bytes[j + 2] == 97
+            && bytes[j + 3] == 103 && bytes[j + 4] == 101 {
+            let after = j + 5
+            if after >= bytes.len() || !pdf_is_alpha(bytes[after]) {
+                count += 1
+            }
+        }
+        pos = at + 5
+    }
+    count
+}
+
+fn pdf_append_utf8(mut out: Vec<u8>, cp: u32) {
+    if cp < 0x80 {
+        out.push_byte(cp.to_u8())
+    } else if cp < 0x800 {
+        out.push_byte((0xC0 | (cp >> 6)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3F)).to_u8())
+    } else if cp < 0x10000 {
+        out.push_byte((0xE0 | (cp >> 12)).to_u8())
+        out.push_byte((0x80 | ((cp >> 6) & 0x3F)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3F)).to_u8())
+    } else {
+        out.push_byte((0xF0 | (cp >> 18)).to_u8())
+        out.push_byte((0x80 | ((cp >> 12) & 0x3F)).to_u8())
+        out.push_byte((0x80 | ((cp >> 6) & 0x3F)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3F)).to_u8())
+    }
+}
+
+fn pdf_append_bytes(mut out: Vec<u8>, data: [u8]) {
+    if data.len() >= 2 && data[0] == 254 && data[1] == 255 {
+        let decoded = decode_utf16(data, true)
+        out.push_bytes(std.bytes.of_str(decoded).view_of())
+        return
+    }
+    // PDFDocEncoding/WinAnsi bytes: treat ASCII/UTF-8 as-is and map high bytes as Latin-1.
+    let i = 0u64
+    while i < data.len() {
+        let b = data[i]
+        if b < 0x80 {
+            out.push_byte(b)
+            i += 1
+        } else if b >= 0xC2 && b <= 0xF4 && i + 1 < data.len() && (data[i + 1] & 0xC0) == 0x80 {
+            out.push_byte(b)
+            out.push_byte(data[i + 1])
+            i += 2
+        } else {
+            pdf_append_utf8(mut out, b.to_u32())
+            i += 1
+        }
+    }
+}
+
+fn pdf_read_literal(content: [u8], start: u64) -> (Vec<u8>, u64) {
+    let out: Vec<u8> = Vec.new()
+    let i = start
+    let depth = 1u64
+    while i < content.len() {
+        let b = content[i]
+        if b == 92 && i + 1 < content.len() {
+            let n = content[i + 1]
+            if n == 110 { out.push_byte(10u8); i += 2 }
+            else if n == 114 { out.push_byte(13u8); i += 2 }
+            else if n == 116 { out.push_byte(9u8); i += 2 }
+            else if n == 98 { out.push_byte(8u8); i += 2 }
+            else if n == 102 { out.push_byte(12u8); i += 2 }
+            else if n == 40 || n == 41 || n == 92 { out.push_byte(n); i += 2 }
+            else if n == 13 || n == 10 {
+                i += 2
+                if n == 13 && i < content.len() && content[i] == 10 { i += 1 }
+            } else if n >= 48 && n <= 55 {
+                let v = (n - 48).to_u32()
+                let d2 = if i + 2 < content.len() && content[i + 2] >= 48 && content[i + 2] <= 55 { (content[i + 2] - 48).to_u32() } else { 999u32 }
+                let d3 = if i + 3 < content.len() && content[i + 3] >= 48 && content[i + 3] <= 55 { (content[i + 3] - 48).to_u32() } else { 999u32 }
+                if d2 <= 7 {
+                    if d3 <= 7 {
+                        out.push_byte((v * 64 + d2 * 8 + d3).to_u8())
+                        i += 4
+                    } else {
+                        out.push_byte((v * 8 + d2).to_u8())
+                        i += 3
+                    }
+                } else {
+                    out.push_byte(v.to_u8())
+                    i += 2
+                }
+            } else {
+                out.push_byte(n)
+                i += 2
+            }
+        } else if b == 40 {
+            depth += 1
+            out.push_byte(b)
+            i += 1
+        } else if b == 41 {
+            depth -= 1
+            if depth == 0 { return (out, i + 1) }
+            out.push_byte(b)
+            i += 1
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    (out, i)
+}
+
+fn pdf_read_hex(content: [u8], start: u64) -> (Vec<u8>, u64) {
+    let out: Vec<u8> = Vec.new()
+    let i = start
+    let hi: i32 = -1
+    while i < content.len() {
+        let b = content[i]
+        if b == 62 { // '>'
+            if hi >= 0 { out.push_byte((hi * 16).to_u8()) }
+            return (out, i + 1)
+        }
+        let v = pdf_hex_val(b)
+        if v >= 0 {
+            if hi < 0 {
+                hi = v
+            } else {
+                out.push_byte((hi * 16 + v).to_u8())
+                hi = -1
+            }
+        }
+        i += 1
+    }
+    if hi >= 0 { out.push_byte((hi * 16).to_u8()) }
+    (out, i)
+}
+
+fn pdf_flush_line(mut lines: Vec<str>, mut current: Vec<u8>, max_lines: u64) {
+    if current.len() == 0 { return }
+    if lines.len() >= max_lines { current.clear(); return }
+    let raw = std.text.from_utf8_lossy(current)
+    let trimmed = std.text.trim(raw)
+    if trimmed.len() > 0 { lines.push(trimmed) }
+    current.clear()
+}
+
+fn pdf_extract_stream(content: [u8], mut lines: Vec<str>, max_lines: u64, max_chars: u64, mut chars: u64) {
+    let current: Vec<u8> = Vec.new()
+    let i = 0u64
+    while i < content.len() && lines.len() < max_lines && chars < max_chars {
+        let b = content[i]
+        if b == 40 {
+            let (raw, next) = pdf_read_literal(content, i + 1)
+            let before = current.len()
+            pdf_append_bytes(mut current, raw.view_of())
+            let added = current.len() - before
+            if added > 0 && chars + added > max_chars {
+                let keep = max_chars - chars
+                current.truncate(keep + before)
+                chars = max_chars
+            } else {
+                chars += added
+            }
+            i = next
+        } else if b == 60 && i + 1 < content.len() && content[i + 1] != 60 {
+            let (raw, next) = pdf_read_hex(content, i + 1)
+            let before = current.len()
+            pdf_append_bytes(mut current, raw.view_of())
+            let added = current.len() - before
+            if added > 0 && chars + added > max_chars {
+                let keep = max_chars - chars
+                current.truncate(keep + before)
+                chars = max_chars
+            } else {
+                chars += added
+            }
+            i = next
+        } else if pdf_is_alpha(b) {
+            let start = i
+            while i < content.len() && pdf_is_alpha(content[i]) { i += 1 }
+            let tok = content[start..i]
+            let star_break = tok.len() == 1 && tok[0] == 84 && i < content.len() && content[i] == 42
+            if star_break { i += 1 }
+            let is_break = (tok.len() == 2 && ((tok[0] == 84 && tok[1] == 100) || (tok[0] == 84 && tok[1] == 68)))
+                || star_break
+                || (tok.len() == 2 && tok[0] == 69 && tok[1] == 84)
+                || (tok.len() == 2 && tok[0] == 84 && tok[1] == 109)
+            if is_break {
+                pdf_flush_line(mut lines, mut current, max_lines)
+            }
+        } else {
+            i += 1
+        }
+    }
+    pdf_flush_line(mut lines, mut current, max_lines)
+}
+
+pub fn extract_pdf_text(bytes: [u8], max_lines: u64, max_chars: u64) -> PdfTextResult {
+    let res = PdfTextResult {}
+    if bytes.len() < 5 || bytes[0] != 37 || bytes[1] != 80 || bytes[2] != 68 || bytes[3] != 70 {
+        res.message = "Not a PDF document".clone()
+        return res
+    }
+    res.ok = true
+    res.pages = pdf_count_pages(bytes)
+    if pdf_find_str(bytes, 0, "/Encrypt") is .Some(_) {
+        res.encrypted = true
+        res.message = "Encrypted PDF; text extraction is not available".clone()
+        return res
+    }
+    let mut_lines: Vec<str> = Vec.new()
+    let chars = 0u64
+    let pos = 0u64
+    while pos < bytes.len() && mut_lines.len() < max_lines && chars < max_chars {
+        let s = match pdf_find_str(bytes, pos, "stream") {
+            .Some(v) => v,
+            .None => break,
+        }
+        if s >= 3 && bytes[s - 3] == 101 && bytes[s - 2] == 110 && bytes[s - 1] == 100 {
+            pos = s + 6
+            continue
+        }
+        let dict_start = if s > 256 { s - 256 } else { 0 }
+        let window = bytes[dict_start..s].to_vec()
+        if pdf_find_str(window.view_of(), 0, "/Image") is .Some(_) {
+            pos = s + 6
+            continue
+        }
+        let flate = pdf_find_str(window.view_of(), 0, "FlateDecode") is .Some(_)
+            || pdf_find_str(window.view_of(), 0, "/Fl") is .Some(_)
+        let mut_ds = s + 6
+        if mut_ds < bytes.len() && bytes[mut_ds] == 13 { mut_ds += 1 }
+        if mut_ds < bytes.len() && bytes[mut_ds] == 10 { mut_ds += 1 }
+        let e = match pdf_find_str(bytes, mut_ds, "endstream") {
+            .Some(v) => v,
+            .None => break,
+        }
+        let mut_de = e
+        while mut_de > mut_ds && (bytes[mut_de - 1] == 10 || bytes[mut_de - 1] == 13) { mut_de -= 1 }
+        let raw = bytes[mut_ds..mut_de].to_vec()
+        let content: Vec<u8> = if flate {
+            let inflated = std.compress.deflate.inflate_zlib(raw.view_of(), std.compress.deflate.Options { max_out: 16_777_216 }) catch { _ => Vec.new() }
+            inflated
+        } else {
+            raw
+        }
+        if content.len() > 0 {
+            pdf_extract_stream(content.view_of(), mut mut_lines, max_lines, max_chars, mut chars)
+        }
+        pos = e + 9
+    }
+    res.lines = mut_lines.clone()
+    res.text = std.text.join(mut_lines, "\n")
+    if res.lines.len() == 0 && res.message.len() == 0 {
+        res.message = "No extractable text found in PDF".clone()
+    }
+    res
+}

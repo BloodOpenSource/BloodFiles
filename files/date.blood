@@ -1,0 +1,338 @@
+/// Date and time formatting for file lists, details and grouping.
+/// Mirrors `Services/DateTimeFormatter` and `GroupByDateUnit` helpers.
+namespace files
+
+@derive(Copy, Eq, Show)
+pub struct CivilDate {
+    pub year: i32 = 1970
+    pub month: u8 = 1
+    pub day: u8 = 1
+}
+
+@derive(Copy, Eq, Show)
+pub struct CivilDateTime {
+    pub year: i32 = 1970
+    pub month: u8 = 1
+    pub day: u8 = 1
+    pub hour: u8 = 0
+    pub minute: u8 = 0
+    pub second: u8 = 0
+    pub millis: u16 = 0
+    pub weekday: u8 = 4
+}
+
+pub const MS_PER_DAY: i64 = 86_400_000
+pub const MS_PER_HOUR: i64 = 3_600_000
+pub const MS_PER_MINUTE: i64 = 60_000
+
+pub fn floor_div(a: i64, b: i64) -> i64 {
+    let q = a / b
+    let r = a % b
+    if r != 0 && ((r < 0) != (b < 0)) { q - 1 } else { q }
+}
+
+pub fn floor_mod(a: i64, b: i64) -> i64 {
+    a - floor_div(a, b) * b
+}
+
+pub fn civil_from_days(days: i64) -> CivilDate {
+    let z = days + 719468
+    let era = floor_div(z, 146097)
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = y + if m <= 2 { 1 } else { 0 }
+    CivilDate { year: year.to_i32(), month: m.to_u8(), day: d.to_u8() }
+}
+
+pub fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
+    let y: i64 = year.to_i64() - (if month <= 2 { 1 } else { 0 })
+    let era = floor_div(y, 400)
+    let yoe = y - era * 400
+    let m: i64 = month.to_i64()
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day.to_i64() - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+pub fn civil_from_ms(ms: i64, offset_secs: i64) -> CivilDateTime {
+    let local_ms = ms + offset_secs * 1000
+    let days = floor_div(local_ms, MS_PER_DAY)
+    let rem = local_ms - days * MS_PER_DAY
+    let d = civil_from_days(days)
+    let hour = rem / MS_PER_HOUR
+    let minute = (rem % MS_PER_HOUR) / MS_PER_MINUTE
+    let second = (rem % MS_PER_MINUTE) / 1000
+    let millis = rem % 1000
+    let wd = floor_mod(days + 4, 7)
+    CivilDateTime {
+        year: d.year,
+        month: d.month,
+        day: d.day,
+        hour: hour.to_u8(),
+        minute: minute.to_u8(),
+        second: second.to_u8(),
+        millis: millis.to_u16(),
+        weekday: wd.to_u8(),
+    }
+}
+
+pub fn days_from_ms(ms: i64, offset_secs: i64) -> i64 {
+    floor_div(ms + offset_secs * 1000, MS_PER_DAY)
+}
+
+pub fn month_name(month: u8) -> str {
+    if month == 1 { return "January" }
+    if month == 2 { return "February" }
+    if month == 3 { return "March" }
+    if month == 4 { return "April" }
+    if month == 5 { return "May" }
+    if month == 6 { return "June" }
+    if month == 7 { return "July" }
+    if month == 8 { return "August" }
+    if month == 9 { return "September" }
+    if month == 10 { return "October" }
+    if month == 11 { return "November" }
+    "December"
+}
+
+pub fn month_short(month: u8) -> str {
+    if month == 1 { return "Jan" }
+    if month == 2 { return "Feb" }
+    if month == 3 { return "Mar" }
+    if month == 4 { return "Apr" }
+    if month == 5 { return "May" }
+    if month == 6 { return "Jun" }
+    if month == 7 { return "Jul" }
+    if month == 8 { return "Aug" }
+    if month == 9 { return "Sep" }
+    if month == 10 { return "Oct" }
+    if month == 11 { return "Nov" }
+    "Dec"
+}
+
+pub fn weekday_name(wd: u8) -> str {
+    if wd == 0 { return "Sunday" }
+    if wd == 1 { return "Monday" }
+    if wd == 2 { return "Tuesday" }
+    if wd == 3 { return "Wednesday" }
+    if wd == 4 { return "Thursday" }
+    if wd == 5 { return "Friday" }
+    "Saturday"
+}
+
+pub fn weekday_short(wd: u8) -> str {
+    if wd == 0 { return "Sun" }
+    if wd == 1 { return "Mon" }
+    if wd == 2 { return "Tue" }
+    if wd == 3 { return "Wed" }
+    if wd == 4 { return "Thu" }
+    if wd == 5 { return "Fri" }
+    "Sat"
+}
+
+fn push_2(mut out: str, n: u64) {
+    if n < 10 { out.push("0") }
+    std.text.push_u64(mut out, n)
+}
+
+fn push_4(mut out: str, n: i64) {
+    let v = if n < 0 { -n } else { n }
+    if n < 0 { out.push("-") }
+    if v < 1000 { out.push("0") }
+    if v < 100 { out.push("0") }
+    if v < 10 { out.push("0") }
+    std.text.push_u64(mut out, v.to_u64())
+}
+
+
+pub fn format_time_24(dt: CivilDateTime) -> str {
+    let out = ""
+    push_2(mut out, dt.hour.to_u64())
+    out.push(":")
+    push_2(mut out, dt.minute.to_u64())
+    out
+}
+
+pub fn format_date_short(dt: CivilDateTime) -> str {
+    let out = ""
+    std.text.push_u64(mut out, dt.month.to_u64())
+    out.push("/")
+    std.text.push_u64(mut out, dt.day.to_u64())
+    out.push("/")
+    std.text.push_u64(mut out, dt.year.to_u64())
+    out
+}
+
+pub fn format_date_iso(dt: CivilDateTime) -> str {
+    let out = ""
+    push_4(mut out, dt.year.to_i64())
+    out.push("-")
+    push_2(mut out, dt.month.to_u64())
+    out.push("-")
+    push_2(mut out, dt.day.to_u64())
+    out
+}
+
+pub fn format_time_ampm(dt: CivilDateTime) -> str {
+    let out = ""
+    let mut_h = if dt.hour % 12 == 0 { 12 } else { dt.hour % 12 }
+    std.text.push_u64(mut out, mut_h.to_u64())
+    out.push(":")
+    push_2(mut out, dt.minute.to_u64())
+    out.push(if dt.hour >= 12 { " PM" } else { " AM" })
+    out
+}
+
+/// Format a timestamp in milliseconds according to `DateTimeFormats`.
+pub fn format_datetime_offset(ms: i64, fmt: DateTimeFormat, offset_secs: i64) -> str {
+    if ms <= 0 { return "".clone() }
+    let dt = civil_from_ms(ms, offset_secs)
+    let out = ""
+    if fmt == .Universal {
+        let utc = civil_from_ms(ms, 0)
+        push_4(mut out, utc.year.to_i64())
+        out.push("-")
+        push_2(mut out, utc.month.to_u64())
+        out.push("-")
+        push_2(mut out, utc.day.to_u64())
+        out.push(" ")
+        push_2(mut out, utc.hour.to_u64())
+        out.push(":")
+        push_2(mut out, utc.minute.to_u64())
+        out.push(":")
+        push_2(mut out, utc.second.to_u64())
+        out.push(" UTC")
+        return out
+    }
+    if fmt == .System {
+        push_4(mut out, dt.year.to_i64())
+        out.push("-")
+        push_2(mut out, dt.month.to_u64())
+        out.push("-")
+        push_2(mut out, dt.day.to_u64())
+        out.push(" ")
+        push_2(mut out, dt.hour.to_u64())
+        out.push(":")
+        push_2(mut out, dt.minute.to_u64())
+        return out
+    }
+    // Application format: M/d/yyyy h:mm tt
+    std.text.push_u64(mut out, dt.month.to_u64())
+    out.push("/")
+    std.text.push_u64(mut out, dt.day.to_u64())
+    out.push("/")
+    std.text.push_u64(mut out, dt.year.to_u64())
+    out.push(" ")
+    let h12 = if dt.hour % 12 == 0 { 12 } else { dt.hour % 12 }
+    std.text.push_u64(mut out, h12.to_u64())
+    out.push(":")
+    push_2(mut out, dt.minute.to_u64())
+    out.push(if dt.hour >= 12 { " PM" } else { " AM" })
+    out
+}
+
+pub fn format_datetime(ms: i64, fmt: DateTimeFormat) -> str {
+    format_datetime_offset(ms, fmt, 0)
+}
+
+pub fn now_ms() -> i64 needs { std.sys.Clock } {
+    std.time.wall_ns() / 1_000_000
+}
+
+pub fn local_offset_secs() -> i64 needs { std.sys.Clock } {
+    let off = std.sys.Clock.zone_offset(std.sys.Clock.wall()) catch {
+        std.sys.IoError { .. } => 0,
+    }
+    off
+}
+
+pub fn format_datetime_local(ms: i64, fmt: DateTimeFormat) -> str needs { std.sys.Clock } {
+    if fmt == .Universal { return format_datetime_offset(ms, fmt, 0) }
+    format_datetime_offset(ms, fmt, local_offset_secs())
+}
+
+pub fn format_date_local(ms: i64) -> str needs { std.sys.Clock } {
+    let dt = civil_from_ms(ms, local_offset_secs())
+    format_date_short(dt)
+}
+
+pub fn format_time_local(ms: i64) -> str needs { std.sys.Clock } {
+    let dt = civil_from_ms(ms, local_offset_secs())
+    format_time_ampm(dt)
+}
+
+/// Relative age label used by widgets and details: "5 minutes ago".
+pub fn format_relative(ms: i64, now: i64) -> str {
+    if ms <= 0 { return "".clone() }
+    let diff = now - ms
+    if diff < 0 {
+        let ahead = -diff
+        if ahead < MS_PER_MINUTE { return "in a moment" }
+        if ahead < MS_PER_HOUR { return "in ${ahead / MS_PER_MINUTE} minutes" }
+        if ahead < MS_PER_DAY { return "in ${ahead / MS_PER_HOUR} hours" }
+        return "in ${ahead / MS_PER_DAY} days"
+    }
+    if diff < 45_000 { return "just now" }
+    if diff < MS_PER_HOUR { return "${diff / MS_PER_MINUTE} minutes ago" }
+    if diff < MS_PER_DAY { return "${diff / MS_PER_HOUR} hours ago" }
+    if diff < 2 * MS_PER_DAY { return "yesterday" }
+    if diff < 7 * MS_PER_DAY { return "${diff / MS_PER_DAY} days ago" }
+    if diff < 30 * MS_PER_DAY { return "${diff / (7 * MS_PER_DAY)} weeks ago" }
+    if diff < 365 * MS_PER_DAY { return "${diff / (30 * MS_PER_DAY)} months ago" }
+    "${diff / (365 * MS_PER_DAY)} years ago"
+}
+
+pub fn format_relative_local(ms: i64) -> str needs { std.sys.Clock } {
+    format_relative(ms, now_ms())
+}
+
+pub fn start_of_day_ms(ms: i64, offset_secs: i64) -> i64 {
+    let days = days_from_ms(ms, offset_secs)
+    days * MS_PER_DAY - offset_secs * 1000
+}
+
+pub fn start_of_month_ms(ms: i64, offset_secs: i64) -> i64 {
+    let dt = civil_from_ms(ms, offset_secs)
+    let days = days_from_civil(dt.year, dt.month, 1)
+    days * MS_PER_DAY - offset_secs * 1000
+}
+
+pub fn start_of_year_ms(ms: i64, offset_secs: i64) -> i64 {
+    let dt = civil_from_ms(ms, offset_secs)
+    let days = days_from_civil(dt.year, 1, 1)
+    days * MS_PER_DAY - offset_secs * 1000
+}
+
+/// Group heading for date-grouped views (`GroupByDateUnit`).
+pub fn group_date_label(ms: i64, unit: GroupByDateUnit, now: i64, offset_secs: i64) -> str {
+    let dt = civil_from_ms(ms, offset_secs)
+    let today = days_from_ms(now, offset_secs)
+    let day = days_from_ms(ms, offset_secs)
+    if unit == .Day {
+        if day == today { return "Today" }
+        if day == today - 1 { return "Yesterday" }
+        if day == today + 1 { return "Tomorrow" }
+        return format_date_short(dt)
+    }
+    let now_dt = civil_from_ms(now, offset_secs)
+    if unit == .Month {
+        if dt.year == now_dt.year && dt.month == now_dt.month { return "This month" }
+        let prev_month = if now_dt.month == 1 { 12u8 } else { now_dt.month - 1 }
+        let prev_year = if now_dt.month == 1 { now_dt.year - 1 } else { now_dt.year }
+        if dt.year == prev_year && dt.month == prev_month { return "Last month" }
+        return "${month_name(dt.month)} ${dt.year}"
+    }
+    if dt.year == now_dt.year { return "This year" }
+    if dt.year == now_dt.year - 1 { return "Last year" }
+    "${dt.year}"
+}
+
+pub fn format_age_days(ms: i64, now: i64) -> u64 {
+    if ms <= 0 || now <= ms { return 0 }
+    ((now - ms) / MS_PER_DAY).to_u64()
+}

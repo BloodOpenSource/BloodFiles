@@ -1,0 +1,407 @@
+/// Search query parsing, filtering, glob matching and recursive search
+/// (`SearchBox`, `SearchAction`, `EnableNaturalLanguageSearch`).
+namespace files
+
+pub struct SearchQuery {
+    pub raw: str = ""
+    pub terms: Vec<str> = Vec.new()
+    pub exclude: Vec<str> = Vec.new()
+    pub extensions: Vec<str> = Vec.new()
+    pub kinds: Vec<str> = Vec.new()
+    pub min_size: u64 = 0
+    pub max_size: u64 = 0
+    pub modified_after_ms: i64 = 0
+    pub modified_before_ms: i64 = 0
+    pub tag: str = ""
+    pub name_only: bool = false
+    pub path_contains: str = ""
+    pub glob: str = ""
+    pub only_hidden: bool = false
+    pub case_sensitive: bool = false
+}
+
+pub fn SearchQuery.is_empty(q: SearchQuery) -> bool {
+    q.raw.len() == 0
+}
+
+pub fn SearchQuery.has_filters(q: SearchQuery) -> bool {
+    q.terms.len() > 0 || q.exclude.len() > 0 || q.extensions.len() > 0 || q.kinds.len() > 0
+        || q.min_size > 0 || q.max_size > 0 || q.modified_after_ms > 0 || q.modified_before_ms > 0
+        || q.tag.len() > 0 || q.path_contains.len() > 0 || q.glob.len() > 0 || q.only_hidden
+}
+
+fn split_tokens(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let b = std.bytes.of_str(text)
+    let cur = ""
+    let in_quote = false
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == 34 {
+            in_quote = !in_quote
+        } else if (c == 32 || c == 9) && !in_quote {
+            if cur.len() > 0 {
+                out.push(cur.clone())
+                cur = ""
+            }
+        } else {
+            cur.push(text[i..(i + 1)])
+        }
+        i += 1
+    }
+    if cur.len() > 0 { out.push(cur) }
+    out
+}
+
+fn strip_ext_dot(e: str) -> str {
+    let v = ascii_lower(std.text.trim(e))
+    if v.len() > 0 && v.byte(0) == 46 { v[1..v.len()].clone() } else { v }
+}
+
+fn parse_relative_ms(spec: str, now_ms: i64, offset_secs: i64) -> i64 {
+    let s = ascii_lower(std.text.trim(spec))
+    if s == "today" { return start_of_day_ms(now_ms, offset_secs) }
+    if s == "yesterday" { return start_of_day_ms(now_ms - MS_PER_DAY, offset_secs) }
+    if s == "thisweek" || s == "week" {
+        let d = days_from_ms(now_ms, offset_secs)
+        let wd = floor_mod(d + 4, 7)
+        let start_day = d - wd
+        return start_day * MS_PER_DAY - offset_secs * 1000
+    }
+    if s == "thismonth" || s == "month" { return start_of_month_ms(now_ms, offset_secs) }
+    if s == "thisyear" || s == "year" { return start_of_year_ms(now_ms, offset_secs) }
+    if s.ends_with("d") {
+        let n = std.num.parse_i64(s[0..(s.len() - 1)]) catch {
+            std.Malformed { .. } => 0,
+            std.Overflow { .. } => 0,
+        }
+        if n > 0 { return now_ms - n * MS_PER_DAY }
+    }
+    if s.ends_with("w") {
+        let n = std.num.parse_i64(s[0..(s.len() - 1)]) catch {
+            std.Malformed { .. } => 0,
+            std.Overflow { .. } => 0,
+        }
+        if n > 0 { return now_ms - n * 7 * MS_PER_DAY }
+    }
+    if s.ends_with("m") {
+        let n = std.num.parse_i64(s[0..(s.len() - 1)]) catch {
+            std.Malformed { .. } => 0,
+            std.Overflow { .. } => 0,
+        }
+        if n > 0 { return now_ms - n * 30 * MS_PER_DAY }
+    }
+    if s.ends_with("y") {
+        let n = std.num.parse_i64(s[0..(s.len() - 1)]) catch {
+            std.Malformed { .. } => 0,
+            std.Overflow { .. } => 0,
+        }
+        if n > 0 { return now_ms - n * 365 * MS_PER_DAY }
+    }
+    // yyyy-mm-dd
+    if s.len() == 10 && s.byte(4) == 45 && s.byte(7) == 45 {
+        let y = std.num.parse_i64(s[0..4]) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+        let m = std.num.parse_i64(s[5..7]) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+        let d = std.num.parse_i64(s[8..10]) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+        if y > 0 && m >= 1 && m <= 12 && d >= 1 && d <= 31 {
+            return days_from_civil(y.to_i32(), m.to_u8(), d.to_u8()) * MS_PER_DAY - offset_secs * 1000
+        }
+    }
+    0
+}
+
+/// Parse Files search-box syntax: `ext:pdf`, `kind:folder`, `size:>1mb`,
+/// `modified:<7d`, `tag:red`, `name:`, `path:`, `-exclude`, quoted phrases,
+/// wildcards and natural-language keywords.
+pub fn parse_search(text: str, now_ms: i64, offset_secs: i64) -> SearchQuery {
+    let q = SearchQuery { raw: text.clone() }
+    for tok in split_tokens(text) {
+        let lower = ascii_lower(tok.clone())
+        if tok.len() == 0 { continue }
+        if tok.starts_with("-") && tok.len() > 1 && !lower.contains(":") {
+            q.exclude.push(ascii_lower(tok[1..tok.len()].clone()))
+            continue
+        }
+        if lower.starts_with("ext:") {
+            let rest = tok[4..tok.len()].clone()
+            for part in rest.split(",") {
+                let e = strip_ext_dot(part)
+                if e.len() > 0 { q.extensions.push(e) }
+            }
+            continue
+        }
+        if lower.starts_with("kind:") || lower.starts_with("type:") || lower.starts_with("is:") {
+            let cut = if lower.starts_with("kind:") { 5 } else if lower.starts_with("type:") { 5 } else { 3 }
+            let rest = ascii_lower(tok[cut..tok.len()].clone())
+            if rest == "hidden" { q.only_hidden = true }
+            else if rest == "folder" || rest == "folders" || rest == "directory" { q.kinds.push("folder".clone()) }
+            else if rest == "file" || rest == "files" { q.kinds.push("file".clone()) }
+            else if rest.len() > 0 { q.kinds.push(rest) }
+            continue
+        }
+        if lower.starts_with("size:") {
+            let rest = std.text.trim(tok[5..tok.len()].clone())
+            if rest.starts_with(">=") {
+                if parse_size(rest[2..rest.len()]) is .Some(v) { q.min_size = v }
+            } else if rest.starts_with("<=") {
+                if parse_size(rest[2..rest.len()]) is .Some(v) { q.max_size = v }
+            } else if rest.starts_with(">") {
+                if parse_size(rest[1..rest.len()]) is .Some(v) { q.min_size = v + 1 }
+            } else if rest.starts_with("<") {
+                if parse_size(rest[1..rest.len()]) is .Some(v) { q.max_size = if v > 0 { v - 1 } else { 0 } }
+            } else if rest.contains("..") {
+                let parts = rest.split("..")
+                if parts.len() == 2 {
+                    if parse_size(parts[0]) is .Some(v) { q.min_size = v }
+                    if parse_size(parts[1]) is .Some(v) { q.max_size = v }
+                }
+            } else if parse_size(rest) is .Some(v) {
+                q.min_size = v
+                q.max_size = v
+            }
+            continue
+        }
+        if lower.starts_with("modified:") || lower.starts_with("date:") {
+            let cut = if lower.starts_with("modified:") { 9 } else { 5 }
+            let rest = std.text.trim(tok[cut..tok.len()].clone())
+            if rest.starts_with(">=") {
+                q.modified_after_ms = parse_relative_ms(rest[2..rest.len()], now_ms, offset_secs)
+            } else if rest.starts_with("<=") {
+                q.modified_before_ms = parse_relative_ms(rest[2..rest.len()], now_ms, offset_secs)
+            } else if rest.starts_with(">") {
+                q.modified_after_ms = parse_relative_ms(rest[1..rest.len()], now_ms, offset_secs)
+            } else if rest.starts_with("<") {
+                q.modified_before_ms = parse_relative_ms(rest[1..rest.len()], now_ms, offset_secs)
+            } else {
+                q.modified_after_ms = parse_relative_ms(rest, now_ms, offset_secs)
+            }
+            continue
+        }
+        if lower.starts_with("tag:") {
+            q.tag = std.text.trim(tok[4..tok.len()].clone())
+            continue
+        }
+        if lower.starts_with("name:") {
+            let t = std.text.trim(tok[5..tok.len()].clone())
+            if t.len() > 0 { q.terms.push(ascii_lower(t)) }
+            q.name_only = true
+            continue
+        }
+        if lower.starts_with("path:") {
+            q.path_contains = std.text.trim(tok[5..tok.len()].clone())
+            continue
+        }
+        if tok.contains("*") || tok.contains("?") {
+            q.glob = ascii_lower(tok.clone())
+            continue
+        }
+        // natural-language keywords
+        if lower == "files" || lower == "file" || lower == "the" || lower == "all" { continue }
+        if lower == "images" || lower == "image" || lower == "pictures" || lower == "photos" {
+            q.kinds.push("image".clone())
+            continue
+        }
+        if lower == "videos" || lower == "video" || lower == "movies" {
+            q.kinds.push("video".clone())
+            continue
+        }
+        if lower == "audio" || lower == "music" || lower == "songs" {
+            q.kinds.push("audio".clone())
+            continue
+        }
+        if lower == "folders" || lower == "folder" || lower == "directories" {
+            q.kinds.push("folder".clone())
+            continue
+        }
+        if lower == "documents" || lower == "document" || lower == "docs" {
+            q.kinds.push("text".clone())
+            continue
+        }
+        if lower == "archives" || lower == "archive" || lower == "compressed" {
+            q.kinds.push("archive".clone())
+            continue
+        }
+        if lower == "code" || lower == "source" {
+            q.kinds.push("code".clone())
+            continue
+        }
+        if lower == "recent" {
+            q.modified_after_ms = now_ms - 7 * MS_PER_DAY
+            continue
+        }
+        if lower == "large" || lower == "big" {
+            if q.min_size == 0 { q.min_size = 100 * 1024 * 1024 }
+            continue
+        }
+        q.terms.push(lower)
+    }
+    q
+}
+
+pub fn glob_match(pattern: str, text: str) -> bool {
+    let p = std.bytes.of_str(ascii_lower(pattern))
+    let t = std.bytes.of_str(ascii_lower(text))
+    let pi: u64 = 0
+    let ti: u64 = 0
+    let star: i64 = -1
+    let mark: u64 = 0
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == 63 || p[pi] == t[ti]) {
+            pi += 1
+            ti += 1
+        } else if pi < p.len() && p[pi] == 42 {
+            star = pi.to_i64()
+            mark = ti
+            pi += 1
+        } else if star >= 0 {
+            let s = star.to_u64()
+            pi = s + 1
+            mark += 1
+            ti = mark
+        } else {
+            return false
+        }
+    }
+    while pi < p.len() && p[pi] == 42 { pi += 1 }
+    pi == p.len()
+}
+
+fn contains_ci(haystack: str, needle: str) -> bool {
+    if needle.len() == 0 { return true }
+    ascii_lower(haystack).contains(ascii_lower(needle))
+}
+
+pub fn kind_matches(item: FileItem, kind: str) -> bool {
+    let k = ascii_lower(kind)
+    if k == "folder" { return item.is_folder() }
+    if k == "file" { return !item.is_folder() }
+    if k == "image" { return !item.is_folder() && is_image_name(item.name) }
+    if k == "video" { return !item.is_folder() && is_video_name(item.name) }
+    if k == "audio" { return !item.is_folder() && is_audio_name(item.name) }
+    if k == "code" { return !item.is_folder() && is_code_name(item.name) }
+    if k == "text" || k == "document" { return !item.is_folder() && (is_text_name(item.name) || extension_lower(item.name) == ".pdf") }
+    if k == "archive" { return !item.is_folder() && is_archive_name(item.name) }
+    if k == "exe" || k == "executable" { return !item.is_folder() && is_executable_name(item.name) }
+    if k == "font" { return !item.is_folder() && is_font_name(item.name) }
+    if k == "shortcut" { return !item.is_folder() && is_shortcut_name(item.name) }
+    if k == "drive" { return item.kind == .Drive }
+    false
+}
+
+fn item_matches_tag(item: FileItem, wanted: str, tags: Vec<Tag>) -> bool {
+    let w = ascii_lower(wanted)
+    for uid in item.tags {
+        for t in tags {
+            if t.uid == uid {
+                if ascii_lower(t.name).contains(w.clone()) || ascii_lower(t.uid) == w { return true }
+            }
+        }
+        if ascii_lower(uid) == w { return true }
+    }
+    false
+}
+
+/// Test an item against a parsed search query.
+pub fn matches_query(item: FileItem, q: SearchQuery, tags: Vec<Tag>) -> bool {
+    if q.raw.len() == 0 { return true }
+    let name_l = ascii_lower(item.name)
+    let path_l = ascii_lower(item.path)
+    for term in q.terms {
+        let t = if q.case_sensitive { term.clone() } else { ascii_lower(term.clone()) }
+        let hay_name = if q.case_sensitive { item.name.clone() } else { name_l.clone() }
+        if !hay_name.contains(t.clone()) {
+            if q.name_only { return false }
+            if !path_l.contains(t) { return false }
+        }
+    }
+    for term in q.exclude {
+        let t = ascii_lower(term)
+        if name_l.contains(t.clone()) || path_l.contains(t) { return false }
+    }
+    if q.extensions.len() > 0 {
+        if item.is_folder() { return false }
+        let ext = item.extension_lower()
+        let bare = if ext.len() > 0 { ext[1..ext.len()].clone() } else { "" }
+        let found = false
+        for e in q.extensions {
+            if e == bare { found = true; break }
+        }
+        if !found { return false }
+    }
+    if q.kinds.len() > 0 {
+        let found = false
+        for k in q.kinds {
+            if kind_matches(item, k) { found = true; break }
+        }
+        if !found { return false }
+    }
+    if q.min_size > 0 && (item.is_folder() || item.size < q.min_size) { return false }
+    if q.max_size > 0 && (item.is_folder() || item.size > q.max_size) { return false }
+    if q.modified_after_ms > 0 && item.modified_ms < q.modified_after_ms { return false }
+    if q.modified_before_ms > 0 && item.modified_ms > q.modified_before_ms { return false }
+    if q.tag.len() > 0 && !item_matches_tag(item, q.tag.clone(), tags) { return false }
+    if q.path_contains.len() > 0 && !path_l.contains(ascii_lower(q.path_contains)) { return false }
+    if q.glob.len() > 0 && !glob_match(q.glob.clone(), item.name) { return false }
+    if q.only_hidden && !item.hidden && !is_dotfile(item.name) { return false }
+    true
+}
+
+pub fn matches_filter(item: FileItem, filter: FilterSpec, tags: Vec<Tag>, now_ms: i64, offset_secs: i64) -> bool {
+    if item.hidden && !filter.show_hidden { return false }
+    if item.system && !filter.show_system { return false }
+    if is_dotfile(item.name) && !filter.show_dotfiles { return false }
+    if filter.folders_only && !item.is_folder() { return false }
+    if filter.files_only && item.is_folder() { return false }
+    if filter.extension_filter.len() > 0 {
+        let wanted = ascii_lower(filter.extension_filter)
+        let ext = item.extension_lower()
+        if !ext.contains(wanted.clone()) && !ascii_lower(item.name).contains(wanted) { return false }
+    }
+    if filter.tag_filter.len() > 0 && !item_matches_tag(item, filter.tag_filter.clone(), tags.clone()) { return false }
+    if filter.query.len() > 0 {
+        let q = parse_search(filter.query, now_ms, offset_secs)
+        if !matches_query(item, q, tags) { return false }
+    }
+    true
+}
+
+pub fn filter_items(items: Vec<FileItem>, filter: FilterSpec, tags: Vec<Tag>, now_ms: i64, offset_secs: i64) -> Vec<FileItem> {
+    let out: Vec<FileItem> = []
+    for it in items {
+        if matches_filter(it.clone(), filter, tags.clone(), now_ms, offset_secs) { out.push(it.clone()) }
+    }
+    out
+}
+
+/// Filter, sort and group a directory listing.
+pub fn process_items(items: Vec<FileItem>, sort: SortSpec, filter: FilterSpec, tags: Vec<Tag>, now_ms: i64, offset_secs: i64) -> (Vec<FileItem>, Vec<ItemGroup>) {
+    let filtered = filter_items(items, filter, tags.clone(), now_ms, offset_secs)
+    let sorted = sort_items(filtered, sort)
+    let groups = group_items(sorted.clone(), sort, now_ms, offset_secs, tags)
+    (sorted, groups)
+}
+
+/// Recursive search starting at `root`. `list_items` comes from `files/fs.blood`.
+pub fn search_dir(root: str, text: str, filter: FilterSpec, max_results: u64, max_depth: u64, tags: Vec<Tag>, now_ms: i64, offset_secs: i64) -> Vec<FileItem> needs { std.sys.Fs, WinFs, WinShell } {
+    let q = parse_search(text, now_ms, offset_secs)
+    let results: Vec<FileItem> = []
+    if max_results == 0 { return results }
+    let stack: Vec<(str, u64)> = [(root.clone(), 0u64)]
+    while stack.len() > 0 && results.len() < max_results {
+        let top = stack.pop() ?? (root.clone(), 0u64)
+        let dir = top.0
+        let depth = top.1
+        let entries = list_items(dir, filter.show_hidden, filter.show_system, filter.show_dotfiles, now_ms)
+        for it in entries {
+            if matches_query(it, q, tags.clone()) && matches_filter(it, filter.clone(), tags.clone(), now_ms, offset_secs) {
+                results.push(it.clone())
+                if results.len() >= max_results { break }
+            }
+            if it.is_folder() && depth < max_depth && !it.is_symlink {
+                stack.push((it.path.clone(), depth + 1))
+            }
+        }
+    }
+    results
+}
