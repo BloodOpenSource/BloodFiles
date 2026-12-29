@@ -460,6 +460,36 @@ pub fn dispatch_action(mut app: AppState, mut settings: Settings, mut tags: TagS
         settings.show_protected_system_files = !settings.show_protected_system_files
         mut_msg = if settings.show_protected_system_files { "Protected system files shown".clone() } else { "Protected system files hidden".clone() }
         refresh_after(mut app, settings, tags.clone())
+    } else if code == "ToggleDateColumn" {
+        settings.show_date_column = !settings.show_date_column
+        mut_msg = if settings.show_date_column { "Date column shown".clone() } else { "Date column hidden".clone() }
+    } else if code == "ToggleCreatedColumn" {
+        settings.show_date_created_column = !settings.show_date_created_column
+        mut_msg = if settings.show_date_created_column { "Created column shown".clone() } else { "Created column hidden".clone() }
+    } else if code == "ToggleTypeColumn" {
+        settings.show_type_column = !settings.show_type_column
+        mut_msg = if settings.show_type_column { "Type column shown".clone() } else { "Type column hidden".clone() }
+    } else if code == "ToggleSizeColumn" {
+        settings.show_size_column = !settings.show_size_column
+        mut_msg = if settings.show_size_column { "Size column shown".clone() } else { "Size column hidden".clone() }
+    } else if code == "ToggleSyncStatusColumn" {
+        settings.show_sync_status_column = !settings.show_sync_status_column
+        mut_msg = if settings.show_sync_status_column { "Status column shown".clone() } else { "Status column hidden".clone() }
+    } else if code == "ToggleGitStatusColumn" {
+        settings.show_git_status_column = !settings.show_git_status_column
+        mut_msg = if settings.show_git_status_column { "Git status column shown".clone() } else { "Git status column hidden".clone() }
+    } else if code == "ToggleFileTagColumn" {
+        settings.show_file_tag_column = !settings.show_file_tag_column
+        mut_msg = if settings.show_file_tag_column { "File tag column shown".clone() } else { "File tag column hidden".clone() }
+    } else if code == "TogglePathColumn" {
+        settings.show_path_column = !settings.show_path_column
+        mut_msg = if settings.show_path_column { "Path column shown".clone() } else { "Path column hidden".clone() }
+    } else if code == "ToggleOriginalPathColumn" {
+        settings.show_original_path_column = !settings.show_original_path_column
+        mut_msg = if settings.show_original_path_column { "Original path column shown".clone() } else { "Original path column hidden".clone() }
+    } else if code == "ToggleDateDeletedColumn" {
+        settings.show_date_deleted_column = !settings.show_date_deleted_column
+        mut_msg = if settings.show_date_deleted_column { "Deleted column shown".clone() } else { "Deleted column hidden".clone() }
     } else if code == "ToggleThumbnails" {
         settings.show_thumbnails = !settings.show_thumbnails
         mut_msg = if settings.show_thumbnails { "Thumbnails shown".clone() } else { "Thumbnails hidden".clone() }

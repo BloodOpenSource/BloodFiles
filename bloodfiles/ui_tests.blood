@@ -401,3 +401,40 @@ test "ui hides toolbar and status bar when settings disable them" {
         let _ = cmds
     }
 }
+
+test "ui details view honors column settings and fullscreen action emits effect" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, files.WinFs, files.WinShell } {
+        let _ = std.sys.Fs.make_dir_all("work".clone()) catch { std.sys.IoError { .. } => {} }
+        let _ = files.write_bytes_file("work\\a.txt", std.bytes.of_str("alpha"))
+        let st = test_state()
+        let w = ui.Scene.open<Msg>(64u64, 1280.0, 800.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let text = ui.OutlineText {}
+        let _ = w.step_with(st.clone(), mut sh, text, |s, mut v| { draw_ui(s, mut v) })
+        assert w.slab.shown.find(ui.key("root").child("main").child("content").child("details_head").child("hcell_3")) is .Some(_)
+
+        st.settings.show_date_column = false
+        let w2 = ui.Scene.open<Msg>(64u64, 1280.0, 800.0)
+        w2.prefer(.Instant)
+        let sh2 = ui.FakeShell {}
+        let text2 = ui.OutlineText {}
+        let _ = w2.step_with(st.clone(), mut sh2, text2, |s, mut v| { draw_ui(s, mut v) })
+        assert w2.slab.shown.find(ui.key("root").child("main").child("content").child("details_head").child("hcell_2")) is .Some(_)
+        assert w2.slab.shown.find(ui.key("root").child("main").child("content").child("details_head").child("hcell_3")) is .None
+
+        st.app.tabs[0].is_git_repo = true
+        st.settings.show_git_status_column = true
+        let w3 = ui.Scene.open<Msg>(64u64, 1280.0, 800.0)
+        w3.prefer(.Instant)
+        let sh3 = ui.FakeShell {}
+        let text3 = ui.OutlineText {}
+        let _ = w3.step_with(st.clone(), mut sh3, text3, |s, mut v| { draw_ui(s, mut v) })
+        assert w3.slab.shown.find(ui.key("root").child("main").child("content").child("details_head").child("hcell_3")) is .Some(_)
+
+        let cmds = ui.Cmds.new<Msg>()
+        let cmds = on_ui_core(mut st, Msg.Action("ToggleFullScreen".clone()), move cmds)
+        assert cmds.len() >= 2
+        let _ = cmds
+    }
+}

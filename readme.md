@@ -8,7 +8,7 @@ Blood 0.0.26.
 BloodFiles implements the Files domain model, filesystem operations, archives,
 search, sorting/grouping, tags, previews, properties, Git integration, action
 registry, settings/session persistence, a full command-line interface and a
-WinUI-inspired desktop window in ~19,400 lines of Blood and C. Windows-only
+WinUI-inspired desktop window in ~19,600 lines of Blood and C. Windows-only
 pieces (shell operations, Recycle Bin, ACLs, Authenticode, icons, drives, WSL,
 network locations) live in a small C FFI shim (`native/win_fs.c`,
 `native/win_shell.c`).
@@ -21,7 +21,7 @@ source ~/.capy/work/blood-env.sh
 
 blood check                                  # type/ownership/effect check
 blood lint                                   # 0 findings
-blood test                                   # 60 tests (unit, module, headless UI)
+blood test                                   # 62 tests (unit, module, headless UI)
 blood build bloodfiles.app.main -o build/bloodfiles.exe
 
 ./build/bloodfiles.exe                       # open the desktop window (Home)
@@ -54,8 +54,10 @@ release script) opens a single 1280x800 window with:
   Recycle Bin, tags, network, WSL and custom aliases.
 - **Home** — widgets for Quick Access, Favorites, Recent files, drives and tags.
 - **File view** — Details/List rows (selection checkbox, native shell icon with
-  kind-dot fallback, name, modified time, type, sync status, size) and
-  Cards/Grid tiles, grouped headers, empty and error states, plus a right-click
+  kind-dot fallback, name, modified/created time, type, sync status, git status,
+  size and other configured columns; the Details header and rows honor column
+  visibility/order settings with context-aware Path, Git, tag and Recycle Bin
+  columns) and Cards/Grid tiles, grouped headers, empty and error states, plus a right-click
   context menu (Open, Open in new tab, Preview, Copy, Cut, Paste, Rename,
   Delete, Compress, Extract, Copy path, Create shortcut, Pin to sidebar, Add
   stream, Properties, image actions). In ungrouped Details/List views, rows
@@ -73,12 +75,13 @@ release script) opens a single 1280x800 window with:
   settings (Appearance, Layout, Folders, Actions, About) with working toggles
   for theme, date format, size units, layout/sort/group, panes, toolbar/status
   bar, hidden/protected/extensions, delete/conflict policies, archive format
-  and compression, search/thumbnail/smooth-scroll options and Home widgets,
-  preview popup, error and command palette.
+  and compression, search/thumbnail/smooth-scroll options, Home widgets and
+  per-column visibility, preview popup, error and command palette.
 - **Status center** — operation history popup with running/completed/failed
   states, plus toast messages.
 - **Keyboard shortcuts** — Ctrl+C/X/V, F2, Delete, F5, Ctrl+A, Ctrl+Shift+N,
-  Ctrl+T, Ctrl+W, Ctrl+Shift+P, Ctrl+L, Ctrl+F, Ctrl+Z/Y, Escape, Up/Down
+  Ctrl+T, Ctrl+W, Ctrl+Shift+P, Ctrl+L, Ctrl+, (settings), Ctrl+F, Ctrl+Z/Y,
+  F11 (full screen), Escape, Up/Down
   (selection move), Shift+Up/Down (extend selection), Home/End/PageUp/PageDown,
   Enter (open focused item / submit path edit), Backspace (up), Alt+Up (up),
   etc.
@@ -225,8 +228,9 @@ Known approximations and unsupported features:
   settings (theme, date format, size units, layout/sort/group, delete and
   conflict policies, archive format/compression, hidden/protected files,
   thumbnails, smooth scrolling, natural-language search, folder sizes, widgets,
-  toolbar/status bar and shelf pane) are implemented in the shared command
-  dispatcher and surfaced in the settings dialog pages.
+  toolbar/status bar, shelf pane and column visibility) are implemented in the
+  shared command dispatcher and surfaced in the settings dialog pages; they
+  are also listed in the action registry for command-palette search.
 - **Drag and drop** is internal only: rows in ungrouped Details/List views can
   be dragged onto a folder row to move items into it. Dragging to sidebar
   entries/tabs, drag between windows and OS file drag-and-drop (from Explorer

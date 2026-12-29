@@ -385,6 +385,7 @@ fn submit_path_edit(mut s: UiState) needs { std.sys.Fs, std.sys.Env, std.sys.Clo
 }
 
 pub fn on_ui_core(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, files.WinFs, files.WinShell } {
+    let toggle_fullscreen = false
     match move msg {
         Msg.Noop => {},
         Msg.Navigate(path) => { s.context_index = -1;
@@ -544,6 +545,7 @@ pub fn on_ui_core(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.
                 s.query = "".clone()
             }
             if result.len() > 0 { s.app.toast = result.clone() }
+            if code == "ToggleFullScreen" { toggle_fullscreen = true }
             persist_ui_state(s.clone())
             }
         },
@@ -569,6 +571,7 @@ pub fn on_ui_core(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.
                 refresh_preview_data(mut s)
             }
             if result.len() > 0 { s.app.toast = result.clone() }
+            if code == "ToggleFullScreen" { toggle_fullscreen = true }
             persist_ui_state(s.clone())
         },
         Msg.PaletteClose => { s.context_index = -1; s.app.palette_open = false },
@@ -708,6 +711,7 @@ pub fn on_ui_core(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.
     sync_watch(mut s)
     ensure_icons(mut s)
     let out = move cmds
+    if toggle_fullscreen { out.fullscreen() }
     if !s.watch_scheduled {
         s.watch_scheduled = true
         out.after(std.time.millis(1000), Msg.WatchTick)
@@ -972,18 +976,92 @@ fn draw_home(mut v: ui.View<Msg>, s: UiState, t: ui.Theme) {
     }
 }
 
-fn draw_details_header(mut v: ui.View<Msg>, t: ui.Theme) {
-    let hdr = v.style(ui.Style { bg: .Some(t.bg), border_w: 1.0, border: .Some(t.border), pad: ui.Insets.xy(8.0, 4.0) })
-    v.row("details_head", ui.Box { w: .Fill, h: ui.Sizing.fixed(26.0), gap: 8.0, align: .Center, style: hdr }) { mut v =>
-        v.text("h_name", "Name", v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5, face: ui.FACE_MEDIUM } }))
-        v.spacer("sp1", .Fill, .Hug)
-        v.text("h_mod", "Date modified", v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5, face: ui.FACE_MEDIUM } }))
-        v.text("h_type", "Type", v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5, face: ui.FACE_MEDIUM } }))
-        v.text("h_size", "Size", v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5, face: ui.FACE_MEDIUM } }))
+fn column_cell_width(id: files.ColumnId) -> f32 {
+    match id {
+        .Name => 0.0,
+        .DateModified | .DateCreated | .DateDeleted => 128.0,
+        .Type => 90.0,
+        .Size => 70.0,
+        .GitStatus => 44.0,
+        .GitLastCommitDate => 100.0,
+        .GitLastCommitMessage => 140.0,
+        .GitCommitAuthor => 100.0,
+        .GitLastCommitSha => 64.0,
+        .FileTag => 84.0,
+        .Path | .OriginalPath => 150.0,
+        .SyncStatus => 96.0,
     }
 }
 
-fn draw_item_row(mut v: ui.View<Msg>, s: UiState, t: ui.Theme, idx: u64, item: files.FileItem, selected: bool, details: bool, allow_drag: bool) needs { std.sys.Clock } {
+fn column_cell_text(s: UiState, item: files.FileItem, id: files.ColumnId) -> str needs { std.sys.Clock } {
+    match id {
+        .Name => item.display_name(s.settings.show_file_extensions),
+        .DateModified => if item.modified_ms > 0 { files.format_datetime_local(item.modified_ms, s.settings.date_time_format) } else { "".clone() },
+        .DateCreated => if item.created_ms > 0 { files.format_datetime_local(item.created_ms, s.settings.date_time_format) } else { "".clone() },
+        .Type => item.type_label(),
+        .Size => if item.is_folder() { "".clone() } else { files.short_size(item.size, s.settings.size_unit_format) },
+        .GitStatus => if item.git_status != .Unmodified { files.git_change_short(item.git_status) } else { "".clone() },
+        .GitLastCommitDate => if item.git_commit_date_ms > 0 { files.format_datetime_local(item.git_commit_date_ms, s.settings.date_time_format) } else { "".clone() },
+        .GitLastCommitMessage => item.git_commit_message.clone(),
+        .GitCommitAuthor => item.git_commit_author.clone(),
+        .GitLastCommitSha => if item.git_commit_sha.len() > 7 { item.git_commit_sha[0..7].clone() } else { item.git_commit_sha.clone() },
+        .FileTag => std.text.join(item.tags.clone(), ", "),
+        .DateDeleted => if item.deleted_ms > 0 { files.format_datetime_local(item.deleted_ms, s.settings.date_time_format) } else { "".clone() },
+        .Path => item.path.clone(),
+        .OriginalPath => item.original_path.clone(),
+        .SyncStatus => item.sync_status.clone(),
+    }
+}
+
+fn detail_columns(s: UiState, tab: files.TabState) -> Vec<files.ColumnDef> {
+    let cols = files.Settings.visible_columns(s.settings.clone())
+    let out: Vec<files.ColumnDef> = []
+    let has_sync = false
+    let has_tags = false
+    let limit = if tab.visible.len() > 200 { 200u64 } else { tab.visible.len() }
+    for i in 0..limit {
+        let it = tab.visible[i].clone()
+        if it.sync_status.len() > 0 { has_sync = true }
+        if it.tags.len() > 0 { has_tags = true }
+    }
+    for c in cols {
+        let show = match c.id {
+            .Name => true,
+            .DateModified => c.visible,
+            .DateCreated => c.visible,
+            .Type => c.visible,
+            .Size => c.visible,
+            .SyncStatus => c.visible && has_sync,
+            .GitStatus | .GitLastCommitDate | .GitLastCommitMessage | .GitCommitAuthor | .GitLastCommitSha => c.visible && tab.is_git_repo,
+            .FileTag => c.visible && has_tags,
+            .Path => c.visible && (tab.search_active || tab.is_recycle_bin),
+            .OriginalPath | .DateDeleted => c.visible && tab.is_recycle_bin,
+        }
+        if show { out.push(c.clone()) }
+    }
+    out
+}
+
+fn draw_details_header(mut v: ui.View<Msg>, cols: Vec<files.ColumnDef>, t: ui.Theme) {
+    let hdr = v.style(ui.Style { bg: .Some(t.bg), border_w: 1.0, border: .Some(t.border), pad: ui.Insets.xy(8.0, 4.0) })
+    v.row("details_head", ui.Box { w: .Fill, h: ui.Sizing.fixed(26.0), gap: 8.0, align: .Center, style: hdr }) { mut v =>
+        for i in 0..cols.len() {
+            let c = cols[i].clone()
+            let w = column_cell_width(c.id)
+            let hst = v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5, face: ui.FACE_MEDIUM } })
+            if c.id == .Name {
+                v.text("h_name", c.label.clone(), hst)
+                v.spacer("sp1", .Fill, .Hug)
+            } else {
+                v.col("hcell_${i}", ui.Box { w: ui.Sizing.fixed(w), h: ui.Sizing.hug() }) { mut v =>
+                    v.text("h_${i}", c.label.clone(), hst)
+                }
+            }
+        }
+    }
+}
+
+fn draw_item_row(mut v: ui.View<Msg>, s: UiState, t: ui.Theme, idx: u64, item: files.FileItem, selected: bool, details: bool, allow_drag: bool, cols: Vec<files.ColumnDef>) needs { std.sys.Clock } {
     let row_st = v.style(ui.Style {
         bg: .Some(if selected { accent_tint() } else { ui.Color.clear() })
         hover_bg: .Some(ui.Color.from_rgb(0x808080u32, 0.12))
@@ -1029,14 +1107,17 @@ fn draw_item_row(mut v: ui.View<Msg>, s: UiState, t: ui.Theme, idx: u64, item: f
         v.text("name", name.clone(), txt)
         v.spacer("sp", .Fill, .Hug)
         if details {
-            let modified = if item.modified_ms > 0 { files.format_datetime_local(item.modified_ms, s.settings.date_time_format) } else { "".clone() }
-            v.text("mod", modified, v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5 } }))
-            v.text("type", item.type_label(), v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5 } }))
-            if item.sync_status.len() > 0 {
-                v.text("sync", item.sync_status.clone(), v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.0 } }))
+            for i in 0..cols.len() {
+                let c = cols[i].clone()
+                if c.id == .Name { continue }
+                let w = column_cell_width(c.id)
+                let cell = column_cell_text(s.clone(), item.clone(), c.id)
+                let right = c.id == .Size
+                let cst = v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5 }, text_align: if right { .Some(.Right) } else { .None } })
+                v.col("cell_${i}", ui.Box { w: ui.Sizing.fixed(w), h: ui.Sizing.hug() }) { mut v =>
+                    v.text("v_${i}", cell.clone(), cst)
+                }
             }
-            let size = if item.is_folder() { "".clone() } else { files.short_size(item.size, s.settings.size_unit_format) }
-            v.text("size", size, v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5 }, text_align: .Some(.Right) }))
         } else {
             let size = if item.is_folder() { "".clone() } else { files.short_size(item.size, s.settings.size_unit_format) }
             v.text("size", size, dim)
@@ -1045,7 +1126,8 @@ fn draw_item_row(mut v: ui.View<Msg>, s: UiState, t: ui.Theme, idx: u64, item: f
 }
 
 fn draw_details(mut v: ui.View<Msg>, s: UiState, t: ui.Theme, tab: files.TabState, interactive: bool) needs { std.sys.Clock } {
-    draw_details_header(mut v, t)
+    let cols = detail_columns(s.clone(), tab.clone())
+    draw_details_header(mut v, cols.clone(), t)
     v.scroll("files_scroll", ui.Box { w: .Fill, h: .Fill, gap: 1.0, pad: ui.Insets.xy(4.0, 2.0) }) { mut v =>
         if tab.visible.len() == 0 {
             v.col("empty", ui.Box { w: .Fill, h: ui.Sizing.fixed(120.0), align: .Center, justify: .Center }) { mut v =>
@@ -1068,7 +1150,7 @@ fn draw_details(mut v: ui.View<Msg>, s: UiState, t: ui.Theme, tab: files.TabStat
                 let selected = files.selection_is_selected(tab.selection.clone(), idx)
                 if interactive {
                     let allow_drag = tab.sort.group == .None
-                    draw_item_row(mut v, s.clone(), t, idx, it.clone(), selected, true, allow_drag)
+                    draw_item_row(mut v, s.clone(), t, idx, it.clone(), selected, true, allow_drag, cols.clone())
                 } else {
                     let row_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 5.0, pad: ui.Insets.xy(6.0, 0.0) })
                     let txt = v.style(ui.Style { color: .Some(t.text), font: ui.Font { size_pt: 10.5 } })
@@ -1403,6 +1485,16 @@ fn draw_settings_dialog_body(mut v: ui.View<Msg>, s: UiState, t: ui.Theme) {
                 ("Shelf pane", if set.show_shelf_pane { "On".clone() } else { "Off".clone() }, "ToggleShelfPane"),
                 ("Toolbar", if set.show_toolbar { "On".clone() } else { "Off".clone() }, "ToggleToolbar"),
                 ("Status bar", if set.show_status_bar { "On".clone() } else { "Off".clone() }, "ToggleStatusBar"),
+                ("Date column", if set.show_date_column { "On".clone() } else { "Off".clone() }, "ToggleDateColumn"),
+                ("Created column", if set.show_date_created_column { "On".clone() } else { "Off".clone() }, "ToggleCreatedColumn"),
+                ("Type column", if set.show_type_column { "On".clone() } else { "Off".clone() }, "ToggleTypeColumn"),
+                ("Size column", if set.show_size_column { "On".clone() } else { "Off".clone() }, "ToggleSizeColumn"),
+                ("Status column", if set.show_sync_status_column { "On".clone() } else { "Off".clone() }, "ToggleSyncStatusColumn"),
+                ("Git status column", if set.show_git_status_column { "On".clone() } else { "Off".clone() }, "ToggleGitStatusColumn"),
+                ("File tag column", if set.show_file_tag_column { "On".clone() } else { "Off".clone() }, "ToggleFileTagColumn"),
+                ("Path column", if set.show_path_column { "On".clone() } else { "Off".clone() }, "TogglePathColumn"),
+                ("Original path column", if set.show_original_path_column { "On".clone() } else { "Off".clone() }, "ToggleOriginalPathColumn"),
+                ("Deleted column", if set.show_date_deleted_column { "On".clone() } else { "Off".clone() }, "ToggleDateDeletedColumn"),
             ]
         } else if s.settings_page == 2 {
             [
@@ -1750,6 +1842,8 @@ pub fn draw_ui(s: UiState, mut v: ui.View<Msg>) needs { std.sys.Clock } {
         v.key(ui.KeyIn.Char { ch: 'w' }, ui.Mods { cmd: true }, Msg.Action("CloseSelectedTab".clone()))
         v.key(ui.KeyIn.Char { ch: 'p' }, ui.Mods { cmd: true, shift: true }, Msg.Action("OpenCommandPalette".clone()))
         v.key(ui.KeyIn.Char { ch: 'l' }, ui.Mods { cmd: true }, Msg.Action("OpenSettings".clone()))
+        v.key(ui.KeyIn.Char { ch: ',' }, ui.Mods { cmd: true }, Msg.Action("OpenSettings".clone()))
+        v.key(ui.KeyIn.F { n: 11 }, ui.Mods {}, Msg.Action("ToggleFullScreen".clone()))
         v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods { cmd: true }, Msg.ToggleSearch)
         v.key(ui.KeyIn.Char { ch: 'z' }, ui.Mods { cmd: true }, Msg.Action("Undo".clone()))
         v.key(ui.KeyIn.Char { ch: 'y' }, ui.Mods { cmd: true }, Msg.Action("Redo".clone()))

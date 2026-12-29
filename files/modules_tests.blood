@@ -975,3 +975,35 @@ test "settings toggle actions cycle and persist values" {
         assert settings.show_shelf_pane
     }
 }
+
+test "column visibility toggle actions update settings" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, WinFs, WinShell } {
+        let app = new_app_state()
+        let settings = Settings.new()
+        let tags = TagStore {}
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleDateColumn".clone())
+        assert !settings.show_date_column
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleCreatedColumn".clone())
+        assert settings.show_date_created_column
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleTypeColumn".clone())
+        assert !settings.show_type_column
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleSizeColumn".clone())
+        assert !settings.show_size_column
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleSyncStatusColumn".clone())
+        assert !settings.show_sync_status_column
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleGitStatusColumn".clone())
+        assert settings.show_git_status_column
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleFileTagColumn".clone())
+        assert !settings.show_file_tag_column
+        let _ = dispatch_action(mut app, mut settings, mut tags, "TogglePathColumn".clone())
+        assert !settings.show_path_column
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleOriginalPathColumn".clone())
+        assert !settings.show_original_path_column
+        let _ = dispatch_action(mut app, mut settings, mut tags, "ToggleDateDeletedColumn".clone())
+        assert !settings.show_date_deleted_column
+        let acts = unique_actions()
+        assert find_action("ToggleDateColumn".clone()) is .Some(_)
+        assert find_action("ToggleDeletePolicy".clone()) is .Some(_)
+        assert acts.len() > 170
+    }
+}
