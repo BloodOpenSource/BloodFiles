@@ -413,6 +413,41 @@ test "dialogs model and validation" {
     assert validate_dialog(gc) is .None
     let txt = dialog_to_text(del)
     assert txt.len() > 0
+    let ace = security_ace_dialog("C:\\Docs\\a.txt".clone())
+    assert ace.kind == .AddAccessEntry
+    assert ace.options.len() == 2
+    assert ace.selected == 0
+    assert validate_dialog(ace.clone()) is .Some(_)
+    ace.input = "  BUILTIN\\Users  ".clone()
+    assert validate_dialog(ace.clone()) is .None
+    let owner = security_owner_dialog("C:\\Docs".clone())
+    assert owner.kind == .SetOwner
+    assert validate_dialog(owner.clone()) is .Some(_)
+    owner.input = "S-1-5-32-544".clone()
+    assert validate_dialog(owner) is .None
+}
+
+test "security JSON parsing carries raw ACL index" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, WinFs, WinShell } {
+        let json = "{\"owner\":\"BUILTIN\\\\Administrators\",\"owner_sid\":\"S-1-5-32-544\",\"group\":\"NT AUTHORITY\\\\SYSTEM\",\"can_write\":true,\"error\":\"\",\"entries\":[{\"principal\":\"Everyone\",\"sid\":\"S-1-1-0\",\"type\":\"Allow\",\"acl_index\":2,\"rights\":\"Read\",\"flags\":\"\"},{\"principal\":\"Users\",\"sid\":\"S-1-5-32-545\",\"type\":\"Deny\",\"acl_index\":4,\"rights\":\"Write\",\"flags\":\"Inherit\"}]}"
+        let info = parse_security_json(json.clone())
+        assert info.owner == "BUILTIN\\Administrators"
+        assert info.group == "NT AUTHORITY\\SYSTEM"
+        assert info.entries.len() == 2
+        assert info.entries[0].principal == "Everyone"
+        assert info.entries[0].acl_index == 2u32
+        assert info.entries[1].entry_type == "Deny"
+        assert info.entries[1].acl_index == 4u32
+        let data = PropertiesData {
+            title: "a.txt".clone(),
+            security: info.clone(),
+            signature: SignatureInfo { status: "Valid".clone(), signer: "Contoso".clone(), message: "The signature is valid.".clone() },
+        }
+        let text = properties_to_text(data)
+        assert text.contains("Owner: BUILTIN\\Administrators")
+        assert text.contains("Allow Everyone Read")
+        assert text.contains("Signer: Contoso")
+    }
 }
 
 test "widgets and recent lists" {

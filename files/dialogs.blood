@@ -68,6 +68,8 @@ pub fn dialog_new(kind: DialogKind) -> DialogModel {
         .Conflict => { model.title = "File conflict".clone(); model.confirm_label = "Apply".clone() },
         .PreviewPopup => { model.title = "Preview".clone(); model.confirm_label = "Close".clone(); model.cancel_label = "".clone() },
         .CreateAlternateDataStream => { model.title = "Add alternate data stream".clone(); model.confirm_label = "Save".clone() },
+        .AddAccessEntry => { model.title = "Add permission entry".clone(); model.confirm_label = "Add".clone() },
+        .SetOwner => { model.title = "Change owner".clone(); model.confirm_label = "Change".clone() },
         _ => {},
     }
     model
@@ -317,6 +319,24 @@ pub fn preview_popup_dialog(path: str) -> DialogModel {
     model
 }
 
+pub fn security_ace_dialog(path: str) -> DialogModel {
+    let model = dialog_new(.AddAccessEntry)
+    model.message = "Allow or deny access to ${file_name(path)} for a user, group, or SID.".clone()
+    model.input = "".clone()
+    model.options = ["Allow", "Deny"]
+    model.selected = 0
+    model.paths = [path.clone()]
+    model
+}
+
+pub fn security_owner_dialog(path: str) -> DialogModel {
+    let model = dialog_new(.SetOwner)
+    model.message = "Set the owner of ${file_name(path)} to a user, group, or SID.".clone()
+    model.input = "".clone()
+    model.paths = [path.clone()]
+    model
+}
+
 /// Validate dialog inputs; returns a user-facing error or none.
 pub fn validate_dialog(model: DialogModel) -> Option<str> {
     match model.kind {
@@ -361,6 +381,11 @@ pub fn validate_dialog(model: DialogModel) -> Option<str> {
             let name = std.text.trim(model.input.clone())
             if name.len() == 0 { return .Some("Enter a stream name".clone()) }
             validate_name(name)
+        },
+        .AddAccessEntry | .SetOwner => {
+            let principal = std.text.trim(model.input.clone())
+            if principal.len() == 0 { return .Some("Enter a user, group, or SID".clone()) }
+            .None
         },
         .Conflict => .None,
         _ => .None,

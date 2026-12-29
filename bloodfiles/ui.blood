@@ -57,6 +57,9 @@ pub enum Msg {
     ZoomPreview(i64)
     DropOnItem(u64, u64)
     SettingsPage(u64)
+    OpenSecurityAce(str)
+    OpenSecurityOwner(str)
+    RemoveAccessEntry(str, u32)
 }
 
 pub struct IconCacheEntry {
@@ -646,6 +649,21 @@ pub fn on_ui_core(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.
             s.path_text = "".clone()
         },
         Msg.SettingsPage(page) => { s.settings_page = page },
+        Msg.OpenSecurityAce(path) => {
+            s.app.dialog = files.security_ace_dialog(path.clone())
+        },
+        Msg.OpenSecurityOwner(path) => {
+            s.app.dialog = files.security_owner_dialog(path.clone())
+        },
+        Msg.RemoveAccessEntry(path, index) => {
+            let rc = files.security_remove_ace(path.clone(), index)
+            if rc != files.FS_STATUS_SUCCESS {
+                s.app.toast = "Could not remove access entry".clone()
+            } else {
+                files.state_update_properties(mut s.app, s.settings.clone())
+                s.app.toast = "Removed access entry".clone()
+            }
+        },
         Msg.ZoomPreview(step) => {
             if step == 0 {
                 s.preview_zoom = 1.0
@@ -1415,6 +1433,62 @@ fn draw_properties_dialog_body(mut v: ui.View<Msg>, s: UiState, t: ui.Theme) {
                 v.text("hv", val, v.style(ui.Style { color: .Some(t.text), font: ui.Font { size_pt: 9.0 } }))
             }
         }
+        let sec_path = props.subtitle.clone()
+        let has_security = props.security.owner.len() > 0 || props.security.group.len() > 0 || props.security.entries.len() > 0 || props.security.error.len() > 0
+        if has_security {
+            v.text("sec_acl", "Security", v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5, face: ui.FACE_MEDIUM } }))
+            if props.security.error.len() > 0 {
+                v.text("sec_err", props.security.error.clone(), v.style(ui.Style { color: .Some(rgb(C_RED)), font: ui.Font { size_pt: 9.5 } }))
+            }
+            if props.security.owner.len() > 0 {
+                v.row("sec_owner", ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 8.0 }) { mut v =>
+                    v.text("ol", "Owner", v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5 } }))
+                    v.text("ov", props.security.owner.clone(), v.style(ui.Style { color: .Some(t.text), font: ui.Font { size_pt: 9.5 } }))
+                }
+            }
+            if props.security.group.len() > 0 {
+                v.row("sec_group", ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 8.0 }) { mut v =>
+                    v.text("gl", "Group", v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5 } }))
+                    v.text("gv", props.security.group.clone(), v.style(ui.Style { color: .Some(t.text), font: ui.Font { size_pt: 9.5 } }))
+                }
+            }
+            for i in 0..props.security.entries.len() {
+                let e = props.security.entries[i].clone()
+                v.row_ix(i, ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
+                    v.text("el", "${e.entry_type} ${e.principal}", v.style(ui.Style { color: .Some(t.text), font: ui.Font { size_pt: 9.5 } }))
+                    v.text("er", e.rights.clone(), v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.0 } }))
+                    bar_button(mut v, "er_del", "Remove", t, false, false, ui.Sizing.hug(), Msg.RemoveAccessEntry(sec_path.clone(), e.acl_index))
+                }
+            }
+            if sec_path.len() > 0 && sec_path != "Selected items" {
+                v.row("sec_actions", ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 6.0 }) { mut v =>
+                    bar_button(mut v, "sec_add", "Add entry", t, false, false, ui.Sizing.hug(), Msg.OpenSecurityAce(sec_path.clone()))
+                    bar_button(mut v, "sec_own", "Change owner", t, false, false, ui.Sizing.hug(), Msg.OpenSecurityOwner(sec_path.clone()))
+                }
+            }
+        }
+        if props.signature.status.len() > 0 && props.signature.status != "NotSigned" {
+            v.text("sec_sig", "Signature", v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5, face: ui.FACE_MEDIUM } }))
+            v.row("sig_status", ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 8.0 }) { mut v =>
+                v.text("sl", "Status", v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5 } }))
+                v.text("sv", props.signature.status.clone(), v.style(ui.Style { color: .Some(t.text), font: ui.Font { size_pt: 9.5 } }))
+            }
+            if props.signature.signer.len() > 0 {
+                v.row("sig_signer", ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 8.0 }) { mut v =>
+                    v.text("ssl", "Signer", v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5 } }))
+                    v.text("ssv", props.signature.signer.clone(), v.style(ui.Style { color: .Some(t.text), font: ui.Font { size_pt: 9.5 } }))
+                }
+            }
+            if props.signature.issuer.len() > 0 {
+                v.row("sig_issuer", ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 8.0 }) { mut v =>
+                    v.text("sil", "Issuer", v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5 } }))
+                    v.text("siv", props.signature.issuer.clone(), v.style(ui.Style { color: .Some(t.text), font: ui.Font { size_pt: 9.5 } }))
+                }
+            }
+            if props.signature.message.len() > 0 {
+                v.text("sig_msg", props.signature.message.clone(), v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5 } }))
+            }
+        }
     }
 }
 
@@ -1651,6 +1725,18 @@ fn draw_dialog(mut v: ui.View<Msg>, s: UiState, t: ui.Theme) {
                 .CreateAlternateDataStream => {
                     dialog_field(mut v, "df1", "Stream name", dlg.input.clone(), t, 1)
                     dialog_field(mut v, "df2", "Data", dlg.input2.clone(), t, 2)
+                },
+                .AddAccessEntry => {
+                    dialog_field(mut v, "df1", "User, group, or SID", dlg.input.clone(), t, 1)
+                    v.row("acl_opts", ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 6.0 }) { mut v =>
+                        for i in 0..dlg.options.len() {
+                            let active = dlg.selected == i
+                            bar_button(mut v, "acl_opt_${i}", dlg.options[i].clone(), t, active, active, ui.Sizing.fill(), Msg.DialogOption(i))
+                        }
+                    }
+                },
+                .SetOwner => {
+                    dialog_field(mut v, "df1", "User, group, or SID", dlg.input.clone(), t, 1)
                 },
                 .GitClone => {
                     dialog_field(mut v, "df1", "Repository URL", dlg.input.clone(), t, 1)

@@ -438,3 +438,57 @@ test "ui details view honors column settings and fullscreen action emits effect"
         let _ = cmds
     }
 }
+
+test "ui security dialogs and properties ACL editor" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, files.WinFs, files.WinShell } {
+        let _ = std.sys.Fs.make_dir_all("work".clone()) catch { std.sys.IoError { .. } => {} }
+        let _ = files.write_bytes_file("work\\a.txt", std.bytes.of_str("alpha"))
+        let st = test_state()
+        let cmds = ui.Cmds.new<Msg>()
+        let cmds = on_ui_core(mut st, Msg.OpenSecurityAce("work\\a.txt".clone()), move cmds)
+        assert st.app.dialog.kind == .AddAccessEntry
+        let w = ui.Scene.open<Msg>(64u64, 1280.0, 800.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let text = ui.OutlineText {}
+        let _ = w.step_with(st.clone(), mut sh, text, |s, mut v| { draw_ui(s, mut v) })
+        assert w.slab.shown.find(ui.key("root").child("dialog_overlay").child("dialog").child("df1")) is .Some(_)
+        assert w.slab.shown.find(ui.key("root").child("dialog_overlay").child("dialog").child("acl_opts").child("acl_opt_0")) is .Some(_)
+        assert w.slab.shown.find(ui.key("root").child("dialog_overlay").child("dialog").child("acl_opts").child("acl_opt_1")) is .Some(_)
+        let cmds = on_ui_core(mut st, Msg.DialogOption(1u64), move cmds)
+        assert st.app.dialog.selected == 1u64
+        let cmds = on_ui_core(mut st, Msg.DialogCancel, move cmds)
+        assert st.app.dialog.kind == .None
+        let cmds = on_ui_core(mut st, Msg.OpenSecurityOwner("work\\a.txt".clone()), move cmds)
+        assert st.app.dialog.kind == .SetOwner
+        let cmds = on_ui_core(mut st, Msg.DialogCancel, move cmds)
+
+        st.app.properties = files.PropertiesData {
+            title: "a.txt".clone(),
+            subtitle: "work\\a.txt".clone(),
+            security: files.SecurityInfo {
+                owner: "BUILTIN\\Administrators".clone(),
+                group: "NT AUTHORITY\\SYSTEM".clone(),
+                entries: [
+                    files.AccessEntry { principal: "Everyone".clone(), sid: "S-1-1-0".clone(), entry_type: "Allow".clone(), rights: "Read".clone(), acl_index: 3u32 },
+                ],
+            },
+            signature: files.SignatureInfo { status: "Valid".clone(), signer: "Contoso".clone(), message: "The signature is valid.".clone() },
+        }
+        st.app.dialog = files.properties_dialog("work\\a.txt".clone())
+        let w2 = ui.Scene.open<Msg>(64u64, 1280.0, 800.0)
+        w2.prefer(.Instant)
+        let sh2 = ui.FakeShell {}
+        let text2 = ui.OutlineText {}
+        let _ = w2.step_with(st.clone(), mut sh2, text2, |s, mut v| { draw_ui(s, mut v) })
+        let props_path = ui.key("root").child("dialog_overlay").child("dialog").child("dlg_props_scroll")
+        assert w2.slab.shown.find(props_path.child("sec_acl")) is .Some(_)
+        assert w2.slab.shown.find(props_path.child("sec_owner")) is .Some(_)
+        assert w2.slab.shown.find(props_path.child("sec_group")) is .Some(_)
+        assert w2.slab.shown.find(props_path.child("sec_actions").child("sec_add")) is .Some(_)
+        assert w2.slab.shown.find(props_path.child("sec_actions").child("sec_own")) is .Some(_)
+        assert w2.slab.shown.find(props_path.child("sec_sig")) is .Some(_)
+        assert w2.slab.shown.find(props_path.child("sig_signer")) is .Some(_)
+        let _ = cmds
+    }
+}

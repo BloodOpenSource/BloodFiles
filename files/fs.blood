@@ -208,6 +208,7 @@ pub fn parse_security_json(json: str) -> SecurityInfo needs { std.sys.Fs, WinFs,
                                 entry_type: e.str_or("type", "Allow")?,
                                 rights: e.str_or("rights", "")?,
                                 flags: e.str_or("flags", "")?,
+                                acl_index: e.u64_or("acl_index", 0)?.to_u32(),
                             })
                         },
                         .None => break,

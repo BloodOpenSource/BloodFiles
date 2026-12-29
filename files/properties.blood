@@ -149,10 +149,7 @@ pub fn load_properties(path: str, settings: Settings) -> PropertiesData needs { 
     if !item.is_folder() && item.size > 0 {
         data.hashes = hash_rows(item.path.clone(), settings)
     }
-    if !item.is_folder() {
-        let sec = security_info(item.path.clone())
-        data.security = sec
-    }
+    data.security = security_info(item.path.clone())
     let ext = item.extension_lower()
     if ext == ".exe" || ext == ".dll" || ext == ".msi" || ext == ".sys" || ext == ".ps1" || ext == ".cat" {
         data.signature = signature_info(item.path.clone())

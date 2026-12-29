@@ -702,6 +702,8 @@ int32_t bloodfiles_security_info(const uint8_t *path, size_t plen, uint8_t *out,
                 bf_buf_key_wide(&b, "sid", sid_str);
                 bf_buf_append(&b, ",");
                 bf_buf_key_str(&b, "type", is_allow ? "Allow" : "Deny");
+                bf_buf_append(&b, ",\"acl_index\":");
+                bf_buf_append_u64(&b, i);
                 bf_buf_append(&b, ",\"rights\":");
                 bf_append_rights(&b, ace->Mask);
                 bf_buf_append(&b, ",\"flags\":");
@@ -717,12 +719,42 @@ int32_t bloodfiles_security_info(const uint8_t *path, size_t plen, uint8_t *out,
     return rc;
 }
 
+static PSID bf_text_to_sid(const wchar_t *text) {
+    if (!text || !text[0]) return NULL;
+    PSID temp = NULL;
+    int from_sid_string = 0;
+    if (ConvertStringSidToSidW(text, &temp)) {
+        from_sid_string = 1;
+    } else {
+        DWORD sid_size = 0, dom_size = 0;
+        SID_NAME_USE use;
+        LookupAccountNameW(NULL, text, NULL, &sid_size, NULL, &dom_size, &use);
+        if (sid_size == 0) return NULL;
+        wchar_t *domain = (wchar_t *)malloc((dom_size + 1) * sizeof(wchar_t));
+        PSID buf = (PSID)malloc(sid_size);
+        if (!domain || !buf) { free(domain); free(buf); return NULL; }
+        if (!LookupAccountNameW(NULL, text, buf, &sid_size, domain, &dom_size, &use)) {
+            free(domain);
+            free(buf);
+            return NULL;
+        }
+        free(domain);
+        temp = buf;
+    }
+    if (!temp) return NULL;
+    DWORD len = GetLengthSid(temp);
+    PSID out = (PSID)LocalAlloc(LPTR, len);
+    if (out) CopySid(len, out, temp);
+    if (from_sid_string) LocalFree(temp); else free(temp);
+    return out;
+}
+
 int32_t bloodfiles_security_set_owner(const uint8_t *path, size_t plen, const uint8_t *sid, size_t slen) {
     wchar_t *wpath = bf_utf8_to_wide(path, plen);
     wchar_t *wsid = bf_utf8_to_wide(sid, slen);
     if (!wpath || !wsid) { free(wpath); free(wsid); return 1; }
-    PSID psid = NULL;
-    if (!ConvertStringSidToSidW(wsid, &psid)) { free(wpath); free(wsid); return 1; }
+    PSID psid = bf_text_to_sid(wsid);
+    if (!psid) { free(wpath); free(wsid); return 1; }
     wchar_t *longp = bf_long_wide(wpath);
     free(wpath);
     free(wsid);
@@ -736,8 +768,8 @@ int32_t bloodfiles_security_add_ace(const uint8_t *path, size_t plen, const uint
     wchar_t *wpath = bf_utf8_to_wide(path, plen);
     wchar_t *wsid = bf_utf8_to_wide(sid, slen);
     if (!wpath || !wsid) { free(wpath); free(wsid); return 1; }
-    PSID psid = NULL;
-    if (!ConvertStringSidToSidW(wsid, &psid)) { free(wpath); free(wsid); return 1; }
+    PSID psid = bf_text_to_sid(wsid);
+    if (!psid) { free(wpath); free(wsid); return 1; }
     free(wsid);
     wchar_t *longp = bf_long_wide(wpath);
     free(wpath);

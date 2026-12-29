@@ -944,6 +944,31 @@ pub fn confirm_dialog(mut app: AppState, mut settings: Settings, mut tags: TagSt
                 mut_msg = if rc == 0 { "Checked out ${b}" } else { "Checkout failed".clone() }
             }
         },
+        .AddAccessEntry => {
+            if model.paths.len() > 0 {
+                let principal = std.text.trim(model.input.clone())
+                let allow = model.selected == 0
+                let rc = security_add_ace(model.paths[0].clone(), principal.clone(), allow)
+                if rc != FS_STATUS_SUCCESS {
+                    app.dialog.error = "Could not update permissions for ${principal}".clone()
+                    return app.dialog.error.clone()
+                }
+                state_update_properties(mut app, settings.clone())
+                mut_msg = if allow { "Allowed ${principal}" } else { "Denied ${principal}" }
+            }
+        },
+        .SetOwner => {
+            if model.paths.len() > 0 {
+                let principal = std.text.trim(model.input.clone())
+                let rc = security_set_owner(model.paths[0].clone(), principal.clone())
+                if rc != FS_STATUS_SUCCESS {
+                    app.dialog.error = "Could not set owner to ${principal}".clone()
+                    return app.dialog.error.clone()
+                }
+                state_update_properties(mut app, settings.clone())
+                mut_msg = "Owner set to ${principal}"
+            }
+        },
         _ => {},
     }
     if app.dialog.error.len() == 0 {

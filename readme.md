@@ -71,8 +71,9 @@ release script) opens a single 1280x800 window with:
 - **Dual pane** — vertical or horizontal split with an independent secondary tab.
 - **Dialogs** — rename, new folder/file, delete/recycle confirmation, conflict
   resolution, compress, extract, bulk rename, shortcut, folder alias, key
-  binding, Git clone/branch, properties, alternate data streams, paginated
-  settings (Appearance, Layout, Folders, Actions, About) with working toggles
+  binding, Git clone/branch, properties, alternate data streams, permission
+  entry/owner dialogs, paginated settings (Appearance, Layout, Folders,
+  Actions, About) with working toggles
   for theme, date format, size units, layout/sort/group, panes, toolbar/status
   bar, hidden/protected/extensions, delete/conflict policies, archive format
   and compression, search/thumbnail/smooth-scroll options, Home widgets and
@@ -193,9 +194,13 @@ Implemented in Blood with Windows-native shims:
 - Native shell icons in Details/Cards views (extracted through
   `PrivateExtractIconsW`/`SHGetFileInfoW`, uploaded to the UI image cache with
   kind-dot fallback), and selection preservation by path across refresh.
-- Properties pages (general, drive, hashes, security owner/ACE entries,
-  signature status, ADS), Git status/info/branches/log/checkout/init/clone/
-  fetch/pull/push via the installed `git` CLI.
+- Properties pages (general, drive, hashes, security owner/group/ACE entries
+  for files and folders, signature status/signer/issuer/message, ADS), with an
+  in-app Security section in the Properties dialog that lists entries, removes
+  entries by raw ACL index, adds Allow/Deny entries and changes the owner. The
+  security helpers accept SID strings or account names (`Users`,
+  `BUILTIN\Users`, `DOMAIN\user`). Git status/info/branches/log/checkout/
+  init/clone/fetch/pull/push via the installed `git` CLI.
 - Drives/volumes, known folders, WSL distro registry, network locations
   (`WNet`), shell execute/open/explore/terminal/Properties, clipboard file
   lists, format/eject dialogs, shortcut creation, and `security owner/add/remove`
@@ -217,7 +222,11 @@ Known approximations and unsupported features:
   not implemented; sync status is attribute/path-based. `open_properties`
   launches the Windows shell properties dialog rather than an in-app editor.
 - **Security** exposes owner, group and ACE read plus owner set/add/remove ACE
-  helpers through the CLI/FFI; there is no full ACL editor UI.
+  helpers through the CLI/FFI, and the Properties dialog offers a basic ACL
+  editor (list/remove entries, add Allow/Deny entries with full read/write/
+  execute/delete rights, change owner). Advanced ACL editing (fine-grained
+  rights, inheritance flags, audit/mandatory-label entries and multi-ACE
+  replacement) is not implemented.
 - **UI coverage**: the desktop shell wires navigation, keyboard selection,
   path editing, live folder refresh, layout/sort/group, search, preview/info
   (including zoom), dialogs (including alternate data streams), palette, status

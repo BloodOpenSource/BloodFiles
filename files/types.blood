@@ -318,6 +318,8 @@ pub enum DialogKind {
     Error
     PreviewPopup
     CreateAlternateDataStream
+    AddAccessEntry
+    SetOwner
 }
 
 /// Status center item kinds.
@@ -689,6 +691,7 @@ pub struct AccessEntry {
     pub entry_type: str = "Allow"
     pub rights: str = ""
     pub flags: str = ""
+    pub acl_index: u32 = 0
 }
 
 /// Security descriptor summary (`SecurityPage` / `SecurityAdvancedPage`).
