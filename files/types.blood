@@ -708,6 +708,15 @@ pub struct SecurityInfo {
     pub error: str = ""
 }
 
+/// An entry in the native Windows shell context menu.
+@derive(std.Json)
+pub struct ShellMenuEntry {
+    pub id: u64 = 0
+    pub label: str = ""
+    pub submenu: bool = false
+    pub enabled: bool = true
+}
+
 /// Authenticode signature summary (`SignaturesPage`).
 @derive(std.Json)
 pub struct SignatureInfo {

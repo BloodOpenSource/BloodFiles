@@ -457,6 +457,20 @@ pub fn dispatch_action(mut app: AppState, mut settings: Settings, mut tags: TagS
         let target = if paths.len() > 0 { paths[0].clone() } else { dir.clone() }
         let rc = open_properties_dialog(target)
         mut_msg = if rc == FS_STATUS_SUCCESS { "Opened item properties".clone() } else { "Could not open item properties".clone() }
+    } else if code == "ShowShellContextMenu" {
+        if paths.len() == 0 {
+            mut_msg = "Select an item first".clone()
+        } else {
+            let rc = shell_context_menu_show(paths[0].clone())
+            if rc == 0 {
+                mut_msg = "Shell command invoked".clone()
+            } else if rc == 2 {
+                mut_msg = "Shell menu closed".clone()
+            } else {
+                mut_msg = "Could not open Windows menu".clone()
+            }
+            refresh_after(mut app, settings, tags.clone())
+        }
     } else if code == "ShareItem" {
         mut_msg = "Sharing is handled by Windows Explorer".clone()
     } else if code == "RemoveTags" {

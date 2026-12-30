@@ -289,6 +289,7 @@ fn print_help() needs { std.sys.Stdio } {
     out_line("  recycle list|info|empty|restore <index|path>")
     out_line("  security <path> [--json] | security owner|add|remove <path> ...")
     out_line("  signature <path> [--json]")
+    out_line("  shell-menu <path> [--list] [--json]  Native Windows shell context menu")
     out_line("  ads list <path> | ads read|write|delete <path:stream> [text]")
     out_line("  shortcut <lnk> <target> [args] [desc] [workdir]")
     out_line("  open|explore|terminal|properties <path> | copy-path <path> [--quotes]")
@@ -1306,6 +1307,28 @@ fn cmd_security(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
     0
 }
 
+fn cmd_shell_menu(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell } {
+    let pos = positionals(args.clone(), [])
+    if pos.len() == 0 { err_line("shell-menu: missing path"); return 1 }
+    let path = pos[0].clone()
+    if has_flag(args.clone(), "--list") || has_flag(args.clone(), "--json") {
+        let entries = files.shell_context_menu_verbs(path)
+        if has_flag(args.clone(), "--json") {
+            out_line(std.json.encode(entries.clone()))
+        } else {
+            for e in entries {
+                out_line("${e.id}	${e.label}	${e.submenu}	${e.enabled}")
+            }
+        }
+        return 0
+    }
+    let rc = files.shell_context_menu_show(path)
+    if rc == 0 { out_line("shell command invoked"); return 0 }
+    if rc == 2 { out_line("shell menu closed"); return 0 }
+    err_line("shell-menu: could not open Windows context menu")
+    1
+}
+
 fn cmd_signature(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell } {
     let pos = positionals(args.clone(), [])
     if pos.len() == 0 { err_line("signature: missing path"); return 1 }
@@ -1466,6 +1489,7 @@ fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env,
     if cmd == "recycle" || cmd == "trash" { return cmd_recycle(rest) }
     if cmd == "security" { return cmd_security(rest) }
     if cmd == "signature" { return cmd_signature(rest) }
+    if cmd == "shell-menu" || cmd == "context-menu" { return cmd_shell_menu(rest) }
     if cmd == "ads" { return cmd_ads(rest) }
     if cmd == "shortcut" { return cmd_shortcut(rest) }
     if cmd == "open" || cmd == "explore" || cmd == "terminal" || cmd == "properties" || cmd == "copy-path" {

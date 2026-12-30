@@ -81,6 +81,7 @@ pub fn all_actions() -> Vec<ActionDef> {
     out.push(a("ShareItem", "Share", .FileSystem, "", "share"))
     out.push(a("OpenFileLocation", "Open file location", .FileSystem, "", "location"))
     out.push(a("OpenProperties", "Properties", .FileSystem, "Alt+Enter", "properties"))
+    out.push(a("ShowShellContextMenu", "Windows context menu", .FileSystem, "", "menu"))
     out.push(a("OpenClassicProperties", "Properties (classic)", .FileSystem, "", "properties"))
     out.push(a("CalculateFolderSize", "Calculate folder size", .FileSystem, "", "calculator"))
     out.push(a("FlattenFolder", "Flatten folder", .FileSystem, "", "flatten"))
@@ -346,7 +347,8 @@ pub fn action_requires_selection(code: str) -> bool {
         | "SetAsSlideshowBackground" | "SetAsLockscreenBackground" | "SetAsAppBackground" | "InstallFont"
         | "InstallInfDriver" | "InstallCertificate" | "PlayAll" | "LaunchPreviewPopup" | "EditInNotepad"
         | "CopyItemFromHome" | "CopyItemFromSidebar" | "CopyItemFromShelf" | "CutItemFromShelf"
-        | "DeleteItemFromShelf" | "AddToShelf" | "PasteItemToSelection" | "PasteItemAsShortcut" | "RemoveTags" => true,
+        | "DeleteItemFromShelf" | "AddToShelf" | "PasteItemToSelection" | "PasteItemAsShortcut"
+        | "ShowShellContextMenu" | "RemoveTags" => true,
         _ => false,
     }
 }

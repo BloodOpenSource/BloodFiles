@@ -822,6 +822,49 @@ pub fn open_item_admin(path: str) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
     shell_execute(path, "runas", "", true)
 }
 
+pub fn parse_shell_menu_entries(json: str) -> Vec<ShellMenuEntry> needs { std.sys.Fs, WinFs, WinShell } {
+    let out: Vec<ShellMenuEntry> = []
+    if json.len() == 0 { return out }
+    try {
+        let bytes = std.bytes.of_str(json)
+        let c = std.json.Cursor.new(bytes.view_of())
+        match c.opt_field("entries")? {
+            .Some(arr) => {
+                let entries = arr
+                while true {
+                    match entries.next_elem()? {
+                        .Some(e) => {
+                            out.push(ShellMenuEntry {
+                                id: e.u64_or("id", 0)?,
+                                label: e.str_or("label", "")?,
+                                submenu: e.bool_or("submenu", false)?,
+                                enabled: e.bool_or("enabled", true)?,
+                            })
+                        },
+                        .None => break,
+                    }
+                }
+            },
+            .None => {},
+        }
+    } catch { std.json.Bad { .. } => {} }
+    out
+}
+
+pub fn shell_context_menu_verbs(path: str) -> Vec<ShellMenuEntry> needs { std.sys.Fs, WinFs, WinShell } {
+    let buf: Vec<u8> = Vec.filled<u8>(65536, 0)
+    let n = WinShell.shell_context_menu_verbs(std.bytes.of_str(path), mut buf)
+    if n <= 0 { return Vec.new() }
+    let json = native_str(buf, n)
+    parse_shell_menu_entries(json)
+}
+
+pub fn shell_context_menu_show(path: str) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let rc = WinShell.shell_context_menu_show(std.bytes.of_str(path))
+    if rc < 0 { return 1u32 }
+    rc.to_u32()
+}
+
 pub fn open_properties_dialog(path: str) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
     let rc = WinShell.open_properties(std.bytes.of_str(path))
     if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }

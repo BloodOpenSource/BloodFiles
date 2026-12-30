@@ -13,6 +13,7 @@
 #include <winnetwk.h>
 #include <winioctl.h>
 #include <knownfolders.h>
+#include <shlguid.h>
 
 // ---------------------------------------------------------------------------
 // Known folders
@@ -169,6 +170,162 @@ int32_t bloodfiles_shell_execute(const uint8_t *path, size_t plen, const uint8_t
     free(wverb);
     free(wargs);
     return ok ? 0 : 1;
+}
+
+static IContextMenu *bf_shell_menu_bind(const wchar_t *wpath, IShellItem **out_item) {
+    *out_item = NULL;
+    IShellItem *item = NULL;
+    HRESULT hr = SHCreateItemFromParsingName(wpath, NULL, &IID_IShellItem, (void **)&item);
+    if (FAILED(hr) || !item) return NULL;
+    IContextMenu *cm = NULL;
+    hr = item->lpVtbl->BindToHandler(item, NULL, &BHID_SFUIObject, &IID_IContextMenu, (void **)&cm);
+    if (FAILED(hr) || !cm) {
+        item->lpVtbl->Release(item);
+        return NULL;
+    }
+    *out_item = item;
+    return cm;
+}
+
+static void bf_append_shell_menu_items(bf_buf *b, HMENU menu, int *first) {
+    int count = GetMenuItemCount(menu);
+    for (int i = 0; i < count; i++) {
+        MENUITEMINFOW mii;
+        memset(&mii, 0, sizeof mii);
+        mii.cbSize = sizeof mii;
+        mii.fMask = MIIM_ID | MIIM_FTYPE | MIIM_STATE | MIIM_STRING | MIIM_SUBMENU;
+        wchar_t label[512];
+        label[0] = 0;
+        mii.dwTypeData = label;
+        mii.cch = 511;
+        if (!GetMenuItemInfoW(menu, i, TRUE, &mii)) continue;
+        if (mii.fType & MFT_SEPARATOR) continue;
+        if (!*first) bf_buf_append(b, ",");
+        *first = 0;
+        bf_buf_append(b, "{");
+        bf_buf_key_u64(b, "id", (uint64_t)mii.wID);
+        bf_buf_append(b, ",");
+        wchar_t clean[512];
+        int ci = 0;
+        for (int li = 0; label[li] && ci < 510; li++) {
+            if (label[li] == L'&') {
+                if (label[li + 1] == L'&') { clean[ci++] = L'&'; li++; }
+                continue;
+            }
+            clean[ci++] = label[li];
+        }
+        clean[ci] = 0;
+        bf_buf_key_wide(b, "label", clean);
+        bf_buf_append(b, ",");
+        bf_buf_key_bool(b, "submenu", mii.hSubMenu != NULL);
+        bf_buf_append(b, ",");
+        bf_buf_key_bool(b, "enabled", (mii.fState & MFS_DISABLED) == 0);
+        bf_buf_append(b, "}");
+    }
+}
+
+int32_t bloodfiles_shell_context_menu_verbs(const uint8_t *path, size_t plen, uint8_t *out, size_t out_cap) {
+    if (!path || plen == 0) return 0;
+    HRESULT co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    wchar_t *wpath = bf_utf8_to_wide(path, plen);
+    IShellItem *item = NULL;
+    IContextMenu *cm = wpath ? bf_shell_menu_bind(wpath, &item) : NULL;
+    free(wpath);
+    bf_buf b;
+    bf_buf_init(&b);
+    bf_buf_append(&b, "{\"entries\":[");
+    int first = 1;
+    if (cm) {
+        HMENU hmenu = CreatePopupMenu();
+        if (hmenu) {
+            if (SUCCEEDED(cm->lpVtbl->QueryContextMenu(cm, hmenu, 0, 1, 0x7FFF, CMF_DEFAULTONLY))) {
+                bf_append_shell_menu_items(&b, hmenu, &first);
+            }
+            DestroyMenu(hmenu);
+        }
+        cm->lpVtbl->Release(cm);
+    }
+    if (item) item->lpVtbl->Release(item);
+    bf_buf_append(&b, "]}");
+    int32_t rc = bf_copy_out(&b, out, out_cap);
+    bf_buf_free(&b);
+    if (SUCCEEDED(co)) CoUninitialize();
+    return rc;
+}
+
+static LRESULT CALLBACK bf_shell_menu_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_DRAWITEM || msg == WM_MEASUREITEM || msg == WM_INITMENUPOPUP || msg == WM_MENUCHAR) {
+        IContextMenu2 *cm2 = (IContextMenu2 *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+        if (cm2) {
+            LRESULT res = 0;
+            if (SUCCEEDED(cm2->lpVtbl->HandleMenuMsg(cm2, msg, wp, lp))) return res;
+        }
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+int32_t bloodfiles_shell_context_menu_show(const uint8_t *path, size_t plen) {
+    if (!path || plen == 0) return 1;
+    HRESULT co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    wchar_t *wpath = bf_utf8_to_wide(path, plen);
+    IShellItem *item = NULL;
+    IContextMenu *cm = wpath ? bf_shell_menu_bind(wpath, &item) : NULL;
+    free(wpath);
+    if (!cm) {
+        if (item) item->lpVtbl->Release(item);
+        if (SUCCEEDED(co)) CoUninitialize();
+        return 1;
+    }
+    HINSTANCE inst = GetModuleHandleW(NULL);
+    WNDCLASSW wc;
+    memset(&wc, 0, sizeof wc);
+    wc.lpfnWndProc = bf_shell_menu_wndproc;
+    wc.hInstance = inst;
+    wc.lpszClassName = L"BloodFilesShellMenu";
+    RegisterClassW(&wc);
+    HWND hwnd = CreateWindowExW(0, L"BloodFilesShellMenu", L"", WS_POPUP, 0, 0, 0, 0, NULL, NULL, inst, NULL);
+    IContextMenu2 *cm2 = NULL;
+    if (hwnd) {
+        if (SUCCEEDED(cm->lpVtbl->QueryInterface(cm, &IID_IContextMenu2, (void **)&cm2)) && cm2) {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)cm2);
+        }
+    }
+    HMENU hmenu = CreatePopupMenu();
+    int cmd = 0;
+    int rc = 1;
+    if (hwnd && hmenu) {
+        if (SUCCEEDED(cm->lpVtbl->QueryContextMenu(cm, hmenu, 0, 1, 0x7FFF, CMF_DEFAULTONLY))) {
+            POINT pt;
+            GetCursorPos(&pt);
+            SetForegroundWindow(hwnd);
+            cmd = TrackPopupMenu(hmenu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd, NULL);
+            PostMessageW(hwnd, WM_NULL, 0, 0);
+            if (cmd > 0) {
+                CMINVOKECOMMANDINFOEX ici;
+                memset(&ici, 0, sizeof ici);
+                ici.cbSize = sizeof ici;
+                ici.fMask = CMIC_MASK_UNICODE;
+                ici.hwnd = hwnd;
+                ici.lpVerb = (LPCSTR)(INT_PTR)(cmd - 1);
+                ici.lpVerbW = (LPCWSTR)(INT_PTR)(cmd - 1);
+                ici.nShow = SW_SHOWNORMAL;
+                if (SUCCEEDED(cm->lpVtbl->InvokeCommand(cm, (LPCMINVOKECOMMANDINFO)&ici))) rc = 0;
+                else rc = 1;
+            } else {
+                rc = 2;
+            }
+        }
+    }
+    if (hmenu) DestroyMenu(hmenu);
+    if (hwnd) {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        DestroyWindow(hwnd);
+    }
+    if (cm2) cm2->lpVtbl->Release(cm2);
+    cm->lpVtbl->Release(cm);
+    if (item) item->lpVtbl->Release(item);
+    if (SUCCEEDED(co)) CoUninitialize();
+    return rc;
 }
 
 int32_t bloodfiles_open_properties(const uint8_t *path, size_t plen) {

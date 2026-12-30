@@ -2019,6 +2019,7 @@ fn draw_context_menu(mut v: ui.View<Msg>, s: UiState, t: ui.Theme) {
                 action_button(mut v, "ctx_ads", "Add stream", t, "CreateAlternateDataStream")
             }
             action_button(mut v, "ctx_props", "Properties", t, "OpenProperties")
+            action_button(mut v, "ctx_shell_menu", "Windows menu", t, "ShowShellContextMenu")
             if item.kind == .File && files.image_is_editable_name(item.name.clone()) {
                 v.row("ctx_img_row", ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 4.0, align: .Center }) { mut v =>
                     bar_button(mut v, "ctx_rot_l", "Rot L", t, false, false, ui.Sizing.hug(), Msg.Action("RotateLeft".clone()))

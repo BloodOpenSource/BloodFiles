@@ -749,6 +749,23 @@ test "crop and resize image dialogs" {
     }
 }
 
+test "shell context menu entries parse and action registers" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, WinFs, WinShell } {
+        let json = "{\"entries\":[{\"id\":1,\"label\":\"Open\",\"submenu\":false,\"enabled\":true},{\"id\":7,\"label\":\"Open with\",\"submenu\":true,\"enabled\":false}]}"
+        let entries = parse_shell_menu_entries(json)
+        assert entries.len() == 2
+        assert entries[0].id == 1 && entries[0].label == "Open" && entries[0].enabled
+        assert entries[1].id == 7 && entries[1].submenu && !entries[1].enabled
+        assert parse_shell_menu_entries("".clone()).len() == 0
+        assert action_requires_selection("ShowShellContextMenu".clone())
+        let ctx = ActionContext { selection_count: 1, selected_is_single: true, file_count: 1 }
+        let results = palette_search("windows context".clone(), ctx)
+        let found = false
+        for a in results { if a.code == "ShowShellContextMenu" { found = true } }
+        assert found
+    }
+}
+
 test "pdf text extraction and preview" {
     let content = "BT /F1 12 Tf 72 720 Td (Hello PDF) Tj 0 -14 Td (Second line) Tj ET"
     let pdf = "%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n2 0 obj << /Length 999 >> stream\n${content}\nendstream endobj\n"

@@ -50,6 +50,8 @@ pub shareable extern service WinShell {
     fn signature_info(path: [u8], mut out: [u8]) -> i32 = "bloodfiles_signature_info"
     fn file_icon(path: [u8], size: u32, mut out: [u8], mut w: i32, mut h: i32) -> i32 = "bloodfiles_file_icon"
     fn set_wallpaper(path: [u8]) -> i32 = "bloodfiles_set_wallpaper"
+    fn shell_context_menu_verbs(path: [u8], mut out: [u8]) -> i32 = "bloodfiles_shell_context_menu_verbs"
+    fn shell_context_menu_show(path: [u8]) -> i32 = "bloodfiles_shell_context_menu_show"
 }
 
 pub fn parse_string_array(json: str) -> Vec<str> {

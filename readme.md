@@ -60,7 +60,7 @@ release script) opens a single 1280x800 window with:
   columns) and Cards/Grid tiles, grouped headers, empty and error states, plus a right-click
   context menu (Open, Open in new tab, Preview, Copy, Cut, Paste, Rename,
   Delete, Compress, Extract, Copy path, Create shortcut, Pin to sidebar, Add
-  stream, Properties, image actions). In ungrouped Details/List views, rows
+  stream, Properties, Windows menu, image actions). In ungrouped Details/List views, rows
   can be dragged onto folder rows to move the selected items into that folder.
   Renaming a single item in Details/List uses an inline name field (Enter or
   blur commits, Escape cancels, validation errors stay in the field); cards/
@@ -108,7 +108,7 @@ Run `bloodfiles help` for the full list. Highlights:
 | Files | `ls`, `stat`, `mkdir`, `touch`, `rm`, `cp`, `mv`, `rename`, `bulk-rename`, `search` |
 | Archives | `compress`, `extract`, `archive list/create/extract` (ZIP, TAR, GZip, 7z via Windows bsdtar) |
 | Images | `image info`, `image rotate/flip/resize/crop/convert`, `image wallpaper`, `icon <path> [--size N] [--out png]` |
-| Inspection | `hash`, `props`, `preview`, `security info/owner/add/remove`, `signature`, `ads`, `tags` |
+| Inspection | `hash`, `props`, `preview`, `security info/owner/add/remove`, `signature`, `shell-menu <path> [--list] [--json]`, `ads`, `tags` |
 | Navigation | `home`, `drives`, `recycle list/info/empty/restore`, `wsl`, `network` |
 | Shell | `open`, `explore`, `terminal`, `properties`, `copy-path`, `shortcut`, `drive format/eject` |
 | Git | `git status/info/branches/log/checkout/init/clone/fetch/pull/push` |
@@ -257,8 +257,14 @@ Known approximations and unsupported features:
   entries/tabs, drag between windows and OS file drag-and-drop (from Explorer
   into BloodFiles or out to other apps) are not implemented. **Virtualized
   huge-folder lists** (large folders are capped in the UI view for
-  responsiveness) and **native Windows shell context menus** are not
-  implemented; the app uses its own right-click menu.
+  responsiveness) are not implemented.
+- **Native Windows shell context menu**: the `Windows menu` context action
+  (`ShowShellContextMenu`) and `shell-menu <path>` invoke the real Windows
+  shell context menu (standard verbs such as Open, Open with, Cut/Copy/Paste,
+  Create shortcut, Delete, Rename, Properties and their submenus; `--list`/
+  `--json` print the available entries). It queries standard verbs
+  (`CMF_DEFAULTONLY`) rather than every third-party extension, and the app
+  still has its own right-click menu for BloodFiles actions.
 - **Tests** run against Blood's in-memory `MemFs` for the core/UI suites and a
   native link check for the C shims; Windows-specific behavior (drives, ACLs,
   signatures, Recycle Bin, icons, WSL, network, 7z via bsdtar, wallpaper) is
