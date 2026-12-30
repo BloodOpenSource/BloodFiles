@@ -56,7 +56,8 @@ release script) opens a 1280x800 desktop window with:
   Extract, Undo/Redo and a live selected-item count.
 - **Navigation pane** — Home, Gallery, drives, known folders, libraries,
   Recycle Bin, tags, network, WSL and custom aliases.
-- **Home** — widgets for Quick Access, Favorites, Recent files, drives and tags.
+- **Home** — widgets for Quick Access (deduplicated color-coded tile grid),
+  Recent files, drives, network locations and tags.
 - **File view** — Details/List rows (selection checkbox, native shell icon with
   kind-dot fallback, name, modified/created time, type, sync status, git status,
   size and other configured columns; the Details header and rows honor column

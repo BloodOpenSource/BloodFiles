@@ -474,6 +474,15 @@ test "widgets and recent lists" {
     assert quick.len() == 7
     assert quick[0].title == "Desktop"
     assert quick[6].title == "Work"
+    let deduped = quick_access_items("C:\\Users\\Broduer".clone(), [
+        FolderAlias { name: "Desktop alias".clone(), path: "C:\\Users\\Broduer\\Desktop".clone() },
+        FolderAlias { name: "Work".clone(), path: "D:\\Work".clone() },
+    ])
+    assert deduped.len() == 7
+    assert deduped[6].title == "Work"
+    let defaults = Settings.new()
+    let default_quick = quick_access_items("C:\\Users\\Broduer".clone(), defaults.folder_aliases)
+    assert default_quick.len() == 6
     let drives: Vec<DriveInfo> = [DriveInfo { root: "C:\\".clone(), label: "System".clone(), kind: .Fixed, total_bytes: 1000, free_bytes: 250 }]
     let di = drive_widget_items(drives, .Binary)
     assert di.len() == 1

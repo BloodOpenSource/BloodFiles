@@ -25,6 +25,15 @@ pub fn quick_access_items(home_dir: str, aliases: Vec<FolderAlias>) -> Vec<Widge
     }
     for al in aliases {
         if al.name.len() == 0 || al.path.len() == 0 { continue }
+        let expanded = if home_dir.len() > 0 { std.text.replace(al.path.clone(), "%USERPROFILE%", home_dir.clone()) } else { al.path.clone() }
+        let duplicate = false
+        for existing in out {
+            if eq_ignore_case(existing.path.clone(), expanded.clone()) {
+                duplicate = true
+                break
+            }
+        }
+        if duplicate { continue }
         out.push(WidgetItem {
             title: al.name.clone(),
             subtitle: al.path.clone(),

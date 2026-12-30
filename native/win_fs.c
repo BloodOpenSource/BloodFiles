@@ -520,8 +520,6 @@ int32_t bloodfiles_watch_poll(uint64_t handle, uint8_t *out, size_t out_cap) {
         bf_buf_append(&b, "}");
     }
     bf_buf_append(&b, "]");
-    for (size_t i = 0; i < now_count; i++) free(now[i].name);
-    free(now);
     bf_watch_free_items(w);
     w->items = now;
     w->count = now_count;

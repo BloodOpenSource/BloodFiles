@@ -1015,11 +1015,14 @@ fn btn_style(mut v: ui.View<Msg>, t: ui.Theme, primary: bool, active: bool) -> u
     let hover = if primary { rgb(C_ACCENT_DARK) } else { ui.Color.from_rgb(0x808080u32, 0.16) }
     let down = if primary { rgb(0x005A9Eu32) } else { ui.Color.from_rgb(0x808080u32, 0.28) }
     let fg = if primary { rgb(0xFFFFFFu32) } else { t.text }
+    let border = if primary || active { rgb(C_ACCENT) } else { ui.Color.clear() }
     v.style(ui.Style {
         bg: .Some(bg)
         hover_bg: .Some(hover)
         pressed_bg: .Some(down)
-        radius: 5.0
+        border_w: if primary || active { 1.0 } else { 0.0 }
+        border: .Some(border)
+        radius: 6.0
         pad: ui.Insets.xy(8.0, 4.0)
         color: .Some(fg)
         font: ui.Font { size_pt: 10.5 }
@@ -1054,6 +1057,8 @@ fn draw_tabs(mut v: ui.View<Msg>, s: UiState, t: ui.Theme) {
             let tab_st = v.style(ui.Style {
                 bg: .Some(if active { t.surface } else { ui.Color.clear() })
                 hover_bg: .Some(ui.Color.from_rgb(0x808080u32, 0.14))
+                border_w: if active { 1.0 } else { 0.0 }
+                border: .Some(if active { t.border } else { ui.Color.clear() })
                 radius: 6.0
                 pad: ui.Insets.xy(8.0, 2.0)
             })
@@ -1076,63 +1081,86 @@ fn draw_tabs(mut v: ui.View<Msg>, s: UiState, t: ui.Theme) {
     }
 }
 
+fn toolbar_sep(mut v: ui.View<Msg>, key: str, t: ui.Theme) {
+    let st = v.style(ui.Style { bg: .Some(t.border) })
+    v.rect(key, ui.Box { w: ui.Sizing.fixed(1.0), h: ui.Sizing.fixed(20.0), style: st })
+}
+
 fn draw_toolbar(mut v: ui.View<Msg>, s: UiState, t: ui.Theme) {
     let tab = active_tab_of(s)
     let bar = v.style(ui.Style { bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border) })
-    v.row("toolbar", ui.Box { w: .Fill, h: ui.Sizing.fixed(44.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(8.0, 4.0), style: bar }) { mut v =>
-        bar_button(mut v, "back", "<", t, false, false, ui.Sizing.fixed(30.0), Msg.Back)
-        bar_button(mut v, "fwd", ">", t, false, false, ui.Sizing.fixed(30.0), Msg.Forward)
-        bar_button(mut v, "up", "^", t, false, false, ui.Sizing.fixed(30.0), Msg.Up)
-        bar_button(mut v, "home", "Home", t, false, false, ui.Sizing.fixed(52.0), Msg.Home)
-        bar_button(mut v, "refresh", "Refresh", t, false, false, ui.Sizing.fixed(64.0), Msg.Refresh)
-        // breadcrumbs or editable path field
+    v.row("toolbar", ui.Box { w: .Fill, h: ui.Sizing.fixed(46.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(8.0, 5.0), style: bar }) { mut v =>
+        bar_button(mut v, "back", "←", t, false, false, ui.Sizing.fixed(30.0), Msg.Back)
+        bar_button(mut v, "fwd", "→", t, false, false, ui.Sizing.fixed(30.0), Msg.Forward)
+        bar_button(mut v, "up", "↑", t, false, false, ui.Sizing.fixed(30.0), Msg.Up)
+        bar_button(mut v, "home", "Home", t, false, false, ui.Sizing.fixed(48.0), Msg.Home)
+        bar_button(mut v, "refresh", "Refresh", t, false, false, ui.Sizing.fixed(58.0), Msg.Refresh)
+        toolbar_sep(mut v, "sep_nav", t)
         if s.path_edit {
-            v.row("path_edit_row", ui.Box { w: .Fill, h: ui.Sizing.fixed(36.0), gap: 4.0, align: .Center }) { mut v =>
+            v.row("path_edit_row", ui.Box { w: .Fill, h: ui.Sizing.fixed(32.0), gap: 4.0, align: .Center, style: v.style(ui.Style { bg: .Some(t.bg), border_w: 1.0, border: .Some(t.border), radius: 6.0, pad: ui.Insets.xy(4.0, 0.0) }) }) { mut v =>
                 v.field("path_field", "Path", s.path_text.clone(), ui.FieldSpec {}, |move text| Msg.PathEdited(text))
                 bar_button(mut v, "path_go", "Go", t, true, false, ui.Sizing.fixed(36.0), Msg.SubmitPath)
                 bar_button(mut v, "path_cancel", "x", t, false, false, ui.Sizing.fixed(24.0), Msg.CancelPathEdit)
             }
         } else {
             let crumbs = files.path_crumbs(tab.path.clone())
-            v.row("crumbs", ui.Box { w: .Fill, h: ui.Sizing.fixed(30.0), gap: 2.0, align: .Center, style: v.style(ui.Style { bg: .Some(t.bg), radius: 6.0, pad: ui.Insets.xy(6.0, 0.0) }) }) { mut v =>
+            let shown: Vec<(i64, files.PathCrumb)> = []
+            if crumbs.len() <= 4 {
+                for i in 0..crumbs.len() { shown.push((i.to_i64(), crumbs[i].clone())) }
+            } else {
+                shown.push((0i64, crumbs[0].clone()))
+                shown.push((-1i64, files.PathCrumb { name: "…".clone(), path: "".clone(), is_root: false }))
+                shown.push(((crumbs.len() - 2).to_i64(), crumbs[crumbs.len() - 2].clone()))
+                shown.push(((crumbs.len() - 1).to_i64(), crumbs[crumbs.len() - 1].clone()))
+            }
+            v.row("crumbs", ui.Box { w: .Fill, h: ui.Sizing.fixed(30.0), gap: 2.0, align: .Center, style: v.style(ui.Style { bg: .Some(t.bg), border_w: 1.0, border: .Some(t.border), radius: 6.0, pad: ui.Insets.xy(6.0, 0.0) }) }) { mut v =>
                 if crumbs.len() == 0 {
                     v.text("root", "This PC", v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 10.5 } }))
                 }
-                for i in 0..crumbs.len() {
-                    let crumb = crumbs[i].clone()
-                    if i > 0 {
-                        v.text("sep", ">", v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 10.0 } }))
+                for k in 0..shown.len() {
+                    let pair = shown[k].clone()
+                    let idx = pair.0
+                    let crumb = pair.1
+                    if k > 0 {
+                        v.text("sep", "›", v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 10.0 } }))
                     }
-                    let cst = v.style(ui.Style {
-                        bg: .Some(ui.Color.clear())
-                        hover_bg: .Some(ui.Color.from_rgb(0x808080u32, 0.14))
-                        radius: 4.0
-                        pad: ui.Insets.xy(4.0, 2.0)
-                        color: .Some(t.text)
-                        font: ui.Font { size_pt: 10.5 }
-                    })
-                    v.button_box("crumb_${i}", crumb.name.clone(), ui.Sizing.hug(), ui.Sizing.fixed(24.0), cst, Msg.Navigate(crumb.path.clone()))
+                    if idx < 0 {
+                        v.text("ellipsis", crumb.name.clone(), v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 10.5 }, pad: ui.Insets.xy(4.0, 2.0) }))
+                    } else {
+                        let cst = v.style(ui.Style {
+                            bg: .Some(ui.Color.clear())
+                            hover_bg: .Some(ui.Color.from_rgb(0x808080u32, 0.14))
+                            radius: 4.0
+                            pad: ui.Insets.xy(4.0, 2.0)
+                            color: .Some(t.text)
+                            font: ui.Font { size_pt: 10.5 }
+                        })
+                        v.button_box("crumb_${idx}", crumb.name.clone(), ui.Sizing.hug(), ui.Sizing.fixed(24.0), cst, Msg.Navigate(crumb.path.clone()))
+                    }
                 }
+                v.spacer("csp", .Fill, .Hug)
                 bar_button(mut v, "editpath", "Edit", t, false, false, ui.Sizing.fixed(34.0), Msg.BeginPathEdit)
             }
         }
-        // search box
-        v.row("search_row", ui.Box { w: ui.Sizing.fixed(220.0), h: ui.Sizing.fixed(32.0), gap: 2.0, align: .Center }) { mut v =>
+        v.row("search_row", ui.Box { w: ui.Sizing.fixed(190.0), h: ui.Sizing.fixed(32.0), gap: 3.0, align: .Center, style: v.style(ui.Style { bg: .Some(t.bg), border_w: 1.0, border: .Some(t.border), radius: 6.0, pad: ui.Insets.xy(4.0, 0.0) }) }) { mut v =>
             v.field("search", "Search", s.query.clone(), ui.FieldSpec {}, |move text| { Msg.SearchEdited(text) })
-            let sst = v.style(ui.Style { bg: .Some(rgb(C_ACCENT)), radius: 5.0, color: .Some(rgb(0xFFFFFFu32)), pad: ui.Insets.xy(8.0, 4.0) })
-            v.button_box("go", "Go", ui.Sizing.fixed(36.0), ui.Sizing.fixed(28.0), sst, Msg.SubmitSearch)
+            let sst = v.style(ui.Style { bg: .Some(rgb(C_ACCENT)), hover_bg: .Some(rgb(C_ACCENT_DARK)), radius: 5.0, color: .Some(rgb(0xFFFFFFu32)), pad: ui.Insets.xy(8.0, 4.0) })
+            v.button_box("go", "Go", ui.Sizing.fixed(34.0), ui.Sizing.fixed(26.0), sst, Msg.SubmitSearch)
         }
-        bar_button(mut v, "layout", format_layout_label(tab.layout), t, false, false, ui.Sizing.fixed(72.0), Msg.LayoutCycle)
-        bar_button(mut v, "sort", "Sort", t, false, false, ui.Sizing.fixed(46.0), Msg.SortCycle)
-        bar_button(mut v, "group", "Group", t, false, false, ui.Sizing.fixed(52.0), Msg.GroupCycle)
-        bar_button(mut v, "sidebar", "Nav", t, false, s.app.sidebar_open, ui.Sizing.fixed(42.0), Msg.ToggleSidebar)
-        bar_button(mut v, "info", "Info", t, false, s.app.info_pane_open, ui.Sizing.fixed(42.0), Msg.ToggleInfo)
-        bar_button(mut v, "preview", "Preview", t, false, s.app.preview_open, ui.Sizing.fixed(60.0), Msg.TogglePreview)
-        bar_button(mut v, "dual", "Dual", t, false, s.app.dual_pane, ui.Sizing.fixed(44.0), Msg.ToggleDual)
-        bar_button(mut v, "shelf", "Shelf", t, false, s.app.shelf_open, ui.Sizing.fixed(48.0), Msg.Action("ToggleShelfPane".clone()))
-        bar_button(mut v, "palette", "Cmd", t, false, false, ui.Sizing.fixed(44.0), Msg.Action("OpenCommandPalette".clone()))
-        bar_button(mut v, "settings", "Settings", t, false, false, ui.Sizing.fixed(62.0), Msg.Action("OpenSettings".clone()))
-        bar_button(mut v, "theme", if s.theme_dark { "Light" } else { "Dark" }, t, false, false, ui.Sizing.fixed(46.0), Msg.Action("ToggleAppTheme".clone()))
+        toolbar_sep(mut v, "sep_view", t)
+        bar_button(mut v, "layout", format_layout_label(tab.layout), t, false, false, ui.Sizing.fixed(70.0), Msg.LayoutCycle)
+        bar_button(mut v, "sort", "Sort", t, false, false, ui.Sizing.fixed(44.0), Msg.SortCycle)
+        bar_button(mut v, "group", "Group", t, false, false, ui.Sizing.fixed(50.0), Msg.GroupCycle)
+        toolbar_sep(mut v, "sep_toggles", t)
+        bar_button(mut v, "sidebar", "Nav", t, false, s.app.sidebar_open, ui.Sizing.fixed(40.0), Msg.ToggleSidebar)
+        bar_button(mut v, "info", "Info", t, false, s.app.info_pane_open, ui.Sizing.fixed(40.0), Msg.ToggleInfo)
+        bar_button(mut v, "preview", "Preview", t, false, s.app.preview_open, ui.Sizing.fixed(56.0), Msg.TogglePreview)
+        bar_button(mut v, "dual", "Dual", t, false, s.app.dual_pane, ui.Sizing.fixed(42.0), Msg.ToggleDual)
+        bar_button(mut v, "shelf", "Shelf", t, false, s.app.shelf_open, ui.Sizing.fixed(46.0), Msg.Action("ToggleShelfPane".clone()))
+        toolbar_sep(mut v, "sep_cmd", t)
+        bar_button(mut v, "palette", "Cmd", t, false, false, ui.Sizing.fixed(40.0), Msg.Action("OpenCommandPalette".clone()))
+        bar_button(mut v, "settings", "Settings", t, false, false, ui.Sizing.fixed(58.0), Msg.Action("OpenSettings".clone()))
+        bar_button(mut v, "theme", if s.theme_dark { "Light" } else { "Dark" }, t, false, false, ui.Sizing.fixed(42.0), Msg.Action("ToggleAppTheme".clone()))
     }
 }
 
@@ -1194,13 +1222,17 @@ fn draw_action_bar(mut v: ui.View<Msg>, s: UiState, t: ui.Theme) {
     v.row("actions", ui.Box { w: .Fill, h: ui.Sizing.fixed(36.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(8.0, 3.0), style: bar }) { mut v =>
         action_button(mut v, "newfolder", "New folder", t, "CreateFolder")
         action_button(mut v, "newfile", "New file", t, "CreateFile")
+        toolbar_sep(mut v, "asep_1", t)
         action_button(mut v, "copy", "Copy", t, "CopyItem")
         action_button(mut v, "cut", "Cut", t, "CutItem")
         action_button(mut v, "paste", "Paste", t, "PasteItem")
+        toolbar_sep(mut v, "asep_2", t)
         action_button(mut v, "rename", "Rename", t, "Rename")
         action_button(mut v, "delete", "Delete", t, "DeleteItem")
+        toolbar_sep(mut v, "asep_3", t)
         action_button(mut v, "compress", "Compress", t, "Compress")
         action_button(mut v, "extract", "Extract", t, "Extract")
+        toolbar_sep(mut v, "asep_4", t)
         action_button(mut v, "undo", "Undo", t, "Undo")
         action_button(mut v, "redo", "Redo", t, "Redo")
         v.spacer("sp", .Fill, .Hug)
@@ -1223,6 +1255,10 @@ fn draw_sidebar(mut v: ui.View<Msg>, s: UiState, t: ui.Theme) {
                 let sec_label = files.sidebar_section_label(entry.section)
                 if sec_label != last_section {
                     last_section = sec_label.clone()
+                    if i > 0 {
+                        let dline = v.style(ui.Style { bg: .Some(t.border) })
+                        v.rect("sec_div_${i}", ui.Box { w: .Fill, h: ui.Sizing.fixed(1.0), style: dline })
+                    }
                     v.text("sec_${i}", sec_label, v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.0, face: ui.FACE_MEDIUM }, pad: ui.Insets.xy(4.0, 4.0) }))
                 }
                 let active = files.path_equals(entry.path.clone(), tab.path.clone())
@@ -1230,12 +1266,14 @@ fn draw_sidebar(mut v: ui.View<Msg>, s: UiState, t: ui.Theme) {
                     bg: .Some(if active { accent_tint() } else { ui.Color.clear() })
                     hover_bg: .Some(ui.Color.from_rgb(0x808080u32, 0.14))
                     radius: 5.0
-                    pad: ui.Insets.xy(6.0, 3.0)
+                    pad: ui.Insets.xy(5.0, 3.0)
                 })
                 v.row_ix(i, ui.Box { w: .Fill, h: ui.Sizing.fixed(26.0), gap: 6.0, align: .Center, style: row_st }) { mut v =>
                     v.on_click(Msg.Navigate(entry.path.clone()))
-                    let dot = v.style(ui.Style { bg: .Some(rgb(if entry.color.len() > 0 { files.color_to_rgb(entry.color.clone()) } else { C_ACCENT })), radius: 4.0 })
-                    v.rect("dot", ui.Box { w: ui.Sizing.fixed(8.0), h: ui.Sizing.fixed(8.0), style: dot })
+                    let bar_st = v.style(ui.Style { bg: .Some(if active { rgb(C_ACCENT) } else { ui.Color.clear() }), radius: 2.0 })
+                    v.rect("bar", ui.Box { w: ui.Sizing.fixed(3.0), h: ui.Sizing.fixed(16.0), style: bar_st })
+                    let dot = v.style(ui.Style { bg: .Some(rgb(if entry.color.len() > 0 { files.color_to_rgb(entry.color.clone()) } else { C_ACCENT })), radius: 5.0 })
+                    v.rect("dot", ui.Box { w: ui.Sizing.fixed(10.0), h: ui.Sizing.fixed(10.0), style: dot })
                     v.text("lbl", entry.label.clone(), v.style(ui.Style { color: .Some(t.text), font: ui.Font { size_pt: 10.5 } }))
                 }
             }
@@ -1243,33 +1281,89 @@ fn draw_sidebar(mut v: ui.View<Msg>, s: UiState, t: ui.Theme) {
     }
 }
 
+fn quick_access_color(meta: str, title: str) -> u32 {
+    let key = if meta.len() > 0 && meta != "alias" { meta.clone() } else { files.ascii_lower(title.clone()) }
+    if key == "desktop" { return 0x4F8BFFu32 }
+    if key == "downloads" { return 0x2CB67Du32 }
+    if key == "documents" { return 0xE0A030u32 }
+    if key == "pictures" { return 0xA970FFu32 }
+    if key == "music" { return 0xE85D9Au32 }
+    if key == "videos" { return 0xF2784Bu32 }
+    C_ACCENT
+}
+
 fn draw_home(mut v: ui.View<Msg>, s: UiState, t: ui.Theme) {
-    v.scroll("home_scroll", ui.Box { w: .Fill, h: .Fill, gap: 10.0, pad: ui.Insets.all(16.0) }) { mut v =>
-        v.text("home_title", "Home", v.style(ui.Style { color: .Some(t.text), font: ui.Font { size_pt: 18.0, face: ui.FACE_BOLD } }))
+    v.scroll("home_scroll", ui.Box { w: .Fill, h: .Fill, gap: 12.0, pad: ui.Insets.all(18.0) }) { mut v =>
+        v.row("home_head", ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 10.0, align: .Center }) { mut v =>
+            v.text("home_title", "Home", v.style(ui.Style { color: .Some(t.text), font: ui.Font { size_pt: 19.0, face: ui.FACE_BOLD } }))
+            v.text("home_sub", "Quick access, recent files and drives", v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 10.0 } }))
+        }
         if s.app.home_widgets.len() == 0 {
             v.text("home_empty", "No widgets enabled", v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 11.0 } }))
         }
         for wi in 0..s.app.home_widgets.len() {
             let card = s.app.home_widgets[wi].clone()
             let panel = panel_style(mut v, t)
-            v.col("widget_${wi}", ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 4.0, style: panel }) { mut v =>
-                v.text("wt", card.title.clone(), v.style(ui.Style { color: .Some(t.text), font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM } }))
-                if card.items.len() == 0 {
-                    v.text("we", "Nothing here yet", v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 10.0 } }))
+            v.col("widget_${wi}", ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 8.0, style: panel }) { mut v =>
+                v.row("whead", ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                    let abar = v.style(ui.Style { bg: .Some(rgb(C_ACCENT)), radius: 2.0 })
+                    v.rect("wbar", ui.Box { w: ui.Sizing.fixed(3.0), h: ui.Sizing.fixed(14.0), style: abar })
+                    v.text("wt", card.title.clone(), v.style(ui.Style { color: .Some(t.text), font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM } }))
+                    v.spacer("wsp", .Fill, .Hug)
+                    if card.items.len() > 0 {
+                        v.text("wcount", "${card.items.len()}", v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5 } }))
+                    }
                 }
-                for ii in 0..card.items.len() {
-                    let it = card.items[ii].clone()
-                    let row_st = v.style(ui.Style {
-                        bg: .Some(ui.Color.clear())
-                        hover_bg: .Some(ui.Color.from_rgb(0x808080u32, 0.14))
-                        radius: 5.0
-                        pad: ui.Insets.xy(6.0, 3.0)
-                    })
-                    v.row_at("item", ii, ui.Box { w: .Fill, h: ui.Sizing.fixed(26.0), gap: 8.0, align: .Center, style: row_st }) { mut v =>
-                        v.on_click(Msg.Navigate(it.path.clone()))
-                        v.text("it", it.title.clone(), v.style(ui.Style { color: .Some(t.text), font: ui.Font { size_pt: 10.5 } }))
-                        v.spacer("sp", .Fill, .Hug)
-                        v.text("sub", it.meta.clone(), v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5 } }))
+                if card.items.len() == 0 {
+                    v.text("we", "Nothing here yet", v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 10.0 }, pad: ui.Insets.xy(2.0, 4.0) }))
+                }
+                if card.id == "quick-access" && card.items.len() > 0 {
+                    v.grid("widget_grid_${wi}", ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 8.0 }, [ui.GridTrack.fr(1.0), ui.GridTrack.fr(1.0), ui.GridTrack.fr(1.0)]) { mut v =>
+                        for ii in 0..card.items.len() {
+                            let it = card.items[ii].clone()
+                            let tile_st = v.style(ui.Style {
+                                bg: .Some(t.bg)
+                                hover_bg: .Some(ui.Color.from_rgb(0x808080u32, 0.14))
+                                border_w: 1.0
+                                border: .Some(t.border)
+                                radius: 7.0
+                                pad: ui.Insets.xy(8.0, 6.0)
+                            })
+                            v.col_ix(ii, ui.Box { w: .Fill, h: ui.Sizing.fixed(54.0), align: .Center, style: tile_st }) { mut v =>
+                                v.on_click(Msg.Navigate(it.path.clone()))
+                                v.row("tile", ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                                    let qcol = quick_access_color(it.meta.clone(), it.title.clone())
+                                    let badge_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(qcol, 0.20)), radius: 7.0 })
+                                    v.col("badge", ui.Box { w: ui.Sizing.fixed(30.0), h: ui.Sizing.fixed(30.0), align: .Center, justify: .Center, style: badge_st }) { mut v =>
+                                        let dot = v.style(ui.Style { bg: .Some(rgb(qcol)), radius: 4.0 })
+                                        v.rect("dot", ui.Box { w: ui.Sizing.fixed(10.0), h: ui.Sizing.fixed(10.0), style: dot })
+                                    }
+                                    v.col("txt", ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 1.0 }) { mut v =>
+                                        v.text("it", it.title.clone(), v.style(ui.Style { color: .Some(t.text), font: ui.Font { size_pt: 10.5, face: ui.FACE_MEDIUM } }))
+                                        v.text("sub", it.subtitle.clone(), v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 8.5 } }))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    for ii in 0..card.items.len() {
+                        let it = card.items[ii].clone()
+                        let row_st = v.style(ui.Style {
+                            bg: .Some(ui.Color.clear())
+                            hover_bg: .Some(ui.Color.from_rgb(0x808080u32, 0.14))
+                            radius: 5.0
+                            pad: ui.Insets.xy(6.0, 3.0)
+                        })
+                        v.row_at("item", ii, ui.Box { w: .Fill, h: ui.Sizing.fixed(26.0), gap: 8.0, align: .Center, style: row_st }) { mut v =>
+                            v.on_click(Msg.Navigate(it.path.clone()))
+                            let dot_col = if it.color.len() > 0 { files.color_to_rgb(it.color.clone()) } else { C_ACCENT }
+                            let dot = v.style(ui.Style { bg: .Some(rgb(dot_col)), radius: 4.0 })
+                            v.rect("dot", ui.Box { w: ui.Sizing.fixed(8.0), h: ui.Sizing.fixed(8.0), style: dot })
+                            v.text("it", it.title.clone(), v.style(ui.Style { color: .Some(t.text), font: ui.Font { size_pt: 10.5 } }))
+                            v.spacer("sp", .Fill, .Hug)
+                            v.text("sub", it.meta.clone(), v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5 } }))
+                        }
                     }
                 }
             }

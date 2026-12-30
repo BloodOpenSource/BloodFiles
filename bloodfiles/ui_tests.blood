@@ -659,6 +659,51 @@ test "ui inline rename validates, cancels and falls back for multi-selection" {
     }
 }
 
+test "ui compact breadcrumbs and home quick access tiles" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, files.WinFs, files.WinShell } {
+        let _ = std.sys.Fs.make_dir_all("work\\a\\b\\c\\d".clone()) catch { std.sys.IoError { .. } => {} }
+        let st = test_state()
+        let cmds = ui.Cmds.new<Msg>()
+        let cmds = on_ui_core(mut st, Msg.Navigate("work\\a\\b\\c\\d".clone()), move cmds)
+        let w = ui.Scene.open<Msg>(64u64, 1280.0, 800.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let text = ui.OutlineText {}
+        let _ = w.step_with(st.clone(), mut sh, text, |s, mut v| { draw_ui(s, mut v) })
+        let crumbs = ui.key("root").child("toolbar").child("crumbs")
+        assert w.slab.shown.find(crumbs.child("crumb_0")) is .Some(_)
+        assert w.slab.shown.find(crumbs.child("ellipsis")) is .Some(_)
+        assert w.slab.shown.find(crumbs.child("editpath")) is .Some(_)
+
+        let st2 = test_state()
+        st2.app.tabs[0].is_home = true
+        st2.app.home_widgets = [files.WidgetCard {
+            id: "quick-access".clone(),
+            title: "Quick access".clone(),
+            icon: "home".clone(),
+            expanded: true,
+            items: [files.WidgetItem {
+                title: "Desktop".clone(),
+                subtitle: "C:\\Users\\Broduer\\Desktop".clone(),
+                path: "C:\\Users\\Broduer\\Desktop".clone(),
+                meta: "desktop".clone(),
+                color: "".clone(),
+            }],
+        }]
+        let w2 = ui.Scene.open<Msg>(64u64, 1280.0, 800.0)
+        w2.prefer(.Instant)
+        let sh2 = ui.FakeShell {}
+        let text2 = ui.OutlineText {}
+        let _ = w2.step_with(st2.clone(), mut sh2, text2, |s, mut v| { draw_ui(s, mut v) })
+        let home = ui.key("root").child("main").child("content").child("home_scroll")
+        assert w2.slab.shown.find(home) is .Some(_)
+        assert w2.slab.shown.find(home.child("home_head").child("home_title")) is .Some(_)
+        assert w2.slab.shown.find(home.child("widget_0").child("whead").child("wt")) is .Some(_)
+        assert w2.slab.shown.find(home.child("widget_0").child("widget_grid_0")) is .Some(_)
+        let _ = cmds
+    }
+}
+
 test "ui media preview play and stop buttons" {
     provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, files.WinFs, files.WinShell } {
         let st = test_state()
