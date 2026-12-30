@@ -287,7 +287,7 @@ fn print_help() needs { std.sys.Stdio } {
     out_line("  drives [--json] | wsl [--json] | network [--json]")
     out_line("  drive format|eject <root>")
     out_line("  recycle list|info|empty|restore <index|path>")
-    out_line("  security <path> [--json] | security owner|add|remove <path> ... [--rights ...] [--inherit ...]")
+    out_line("  security <path> [--json] | security owner|add|remove|move <path> ... [--rights ...] [--inherit ...]")
     out_line("  signature <path> [--json]")
     out_line("  shell-menu <path> [--list] [--json]  Native Windows shell context menu")
     out_line("  media play <path> [--wait] [--start ms] | media stop   Audio/video playback (MCI)")
@@ -1307,6 +1307,17 @@ fn cmd_security(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
         let rc = files.security_remove_ace(pos[1].clone(), idx.to_u32())
         if rc != files.FS_STATUS_SUCCESS { err_line("security remove: failed"); return 1 }
         out_line("ace removed")
+        return 0
+    }
+    if sub == "move" || sub == "move-ace" {
+        if pos.len() < 4 { err_line("security move: usage: security move <path> <index> up|down"); return 1 }
+        let idx = parse_u64_or(pos[2].clone(), 999999u64)
+        let dir = files.ascii_lower(pos[3].clone())
+        let delta = if dir == "up" { -1i64 } else if dir == "down" { 1i64 } else { 0i64 }
+        if delta == 0 { err_line("security move: direction must be up|down"); return 1 }
+        let rc = files.security_move_ace(pos[1].clone(), idx.to_u32(), delta)
+        if rc != files.FS_STATUS_SUCCESS { err_line("security move: failed"); return 1 }
+        out_line("ace moved")
         return 0
     }
     let path = if sub == "info" && pos.len() >= 2 { pos[1].clone() } else { pos[0].clone() }

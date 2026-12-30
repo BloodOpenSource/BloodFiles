@@ -63,6 +63,7 @@ pub enum Msg {
     OpenSecurityAce(str)
     OpenSecurityOwner(str)
     RemoveAccessEntry(str, u32)
+    MoveAccessEntry(str, u32, i64)
     ShelfSelect(u64)
     ShelfCopy(u64)
     ShelfCut(u64)
@@ -948,6 +949,15 @@ pub fn on_ui_core(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.
             } else {
                 files.state_update_properties(mut s.app, s.settings.clone())
                 s.app.toast = "Removed access entry".clone()
+            }
+        },
+        Msg.MoveAccessEntry(path, index, delta) => {
+            let rc = files.security_move_ace(path.clone(), index, delta)
+            if rc != files.FS_STATUS_SUCCESS {
+                s.app.toast = "Could not move access entry".clone()
+            } else {
+                files.state_update_properties(mut s.app, s.settings.clone())
+                s.app.toast = if delta < 0 { "Moved access entry up".clone() } else { "Moved access entry down".clone() }
             }
         },
         Msg.ShelfSelect(idx) => {
@@ -2097,6 +2107,12 @@ fn draw_properties_dialog_body(mut v: ui.View<Msg>, s: UiState, t: ui.Theme) {
                 v.row_ix(i, ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
                     v.text("el", "${e.entry_type} ${e.principal}", v.style(ui.Style { color: .Some(t.text), font: ui.Font { size_pt: 9.5 } }))
                     v.text("er", e.rights.clone(), v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.0 } }))
+                    if i > 0 {
+                        bar_button(mut v, "er_up", "↑", t, false, false, ui.Sizing.fixed(22.0), Msg.MoveAccessEntry(sec_path.clone(), e.acl_index, -1i64))
+                    }
+                    if i + 1 < props.security.entries.len() {
+                        bar_button(mut v, "er_down", "↓", t, false, false, ui.Sizing.fixed(22.0), Msg.MoveAccessEntry(sec_path.clone(), e.acl_index, 1i64))
+                    }
                     bar_button(mut v, "er_del", "Remove", t, false, false, ui.Sizing.hug(), Msg.RemoveAccessEntry(sec_path.clone(), e.acl_index))
                 }
             }

@@ -1127,6 +1127,13 @@ pub fn security_remove_ace(path: str, index: u32) -> u32 needs { std.sys.Fs, Win
     if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
 }
 
+pub fn security_move_ace(path: str, index: u32, delta: i64) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let d: i32 = if delta < 0 { -1 } else if delta > 0 { 1 } else { 0 }
+    if d == 0 { return FS_STATUS_GENERIC }
+    let rc = WinShell.security_move_ace(std.bytes.of_str(path), index, d)
+    if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
+}
+
 pub fn signature_info(path: str) -> SignatureInfo needs { std.sys.Fs, WinFs, WinShell } {
     let json = win_signature_json(path)
     parse_signature_json(json)

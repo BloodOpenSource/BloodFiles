@@ -1286,6 +1286,50 @@ int32_t bloodfiles_security_remove_ace(const uint8_t *path, size_t plen, uint32_
     return err == ERROR_SUCCESS ? 0 : 1;
 }
 
+int32_t bloodfiles_security_move_ace(const uint8_t *path, size_t plen, uint32_t index, int32_t delta) {
+    if (delta != -1 && delta != 1) return 1;
+    wchar_t *wpath = bf_utf8_to_wide(path, plen);
+    if (!wpath) return 1;
+    wchar_t *longp = bf_long_wide(wpath);
+    free(wpath);
+    if (!longp) return 1;
+    PACL dacl = NULL;
+    PSECURITY_DESCRIPTOR sd = NULL;
+    DWORD err = GetNamedSecurityInfoW(longp, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &dacl, NULL, &sd);
+    if (err != ERROR_SUCCESS || !dacl) { free(longp); if (sd) LocalFree(sd); return 1; }
+    ACL_SIZE_INFORMATION asi;
+    if (!GetAclInformation(dacl, &asi, sizeof asi, AclSizeInformation) || index >= asi.AceCount) {
+        free(longp);
+        if (sd) LocalFree(sd);
+        return 1;
+    }
+    int64_t target = (int64_t)index + (int64_t)delta;
+    if (target < 0 || target >= (int64_t)asi.AceCount) {
+        free(longp);
+        if (sd) LocalFree(sd);
+        return 1;
+    }
+    uint32_t lo = index < (uint32_t)target ? index : (uint32_t)target;
+    uint32_t hi = index < (uint32_t)target ? (uint32_t)target : index;
+    PACL new_acl = (PACL)LocalAlloc(LPTR, dacl->AclSize);
+    if (!new_acl) { free(longp); if (sd) LocalFree(sd); return 1; }
+    InitializeAcl(new_acl, dacl->AclSize, dacl->AclRevision);
+    for (DWORD i = 0; i < asi.AceCount; i++) {
+        DWORD src = i;
+        if (i == lo) src = hi;
+        else if (i == hi) src = lo;
+        LPVOID ace = NULL;
+        if (!GetAce(dacl, src, &ace)) continue;
+        ACE_HEADER *hdr = (ACE_HEADER *)ace;
+        AddAce(new_acl, dacl->AclRevision, MAXDWORD, ace, hdr->AceSize);
+    }
+    err = SetNamedSecurityInfoW(longp, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, new_acl, NULL);
+    LocalFree(new_acl);
+    if (sd) LocalFree(sd);
+    free(longp);
+    return err == ERROR_SUCCESS ? 0 : 1;
+}
+
 // ---------------------------------------------------------------------------
 // Authenticode signatures
 // ---------------------------------------------------------------------------

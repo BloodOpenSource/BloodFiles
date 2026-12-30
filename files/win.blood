@@ -48,6 +48,7 @@ pub shareable extern service WinShell {
     fn security_add_ace(path: [u8], sid: [u8], allow: bool) -> i32 = "bloodfiles_security_add_ace"
     fn security_add_ace_ex(path: [u8], sid: [u8], allow: bool, rights_level: u32, inheritance_mode: u32) -> i32 = "bloodfiles_security_add_ace_ex"
     fn security_remove_ace(path: [u8], index: u32) -> i32 = "bloodfiles_security_remove_ace"
+    fn security_move_ace(path: [u8], index: u32, delta: i32) -> i32 = "bloodfiles_security_move_ace"
     fn signature_info(path: [u8], mut out: [u8]) -> i32 = "bloodfiles_signature_info"
     fn file_icon(path: [u8], size: u32, mut out: [u8], mut w: i32, mut h: i32) -> i32 = "bloodfiles_file_icon"
     fn set_wallpaper(path: [u8]) -> i32 = "bloodfiles_set_wallpaper"

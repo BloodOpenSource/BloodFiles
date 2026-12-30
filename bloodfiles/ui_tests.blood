@@ -551,6 +551,7 @@ test "ui security dialogs and properties ACL editor" {
                 group: "NT AUTHORITY\\SYSTEM".clone(),
                 entries: [
                     files.AccessEntry { principal: "Everyone".clone(), sid: "S-1-1-0".clone(), entry_type: "Allow".clone(), rights: "Read".clone(), acl_index: 3u32 },
+                    files.AccessEntry { principal: "BUILTIN\\Users".clone(), sid: "S-1-5-32-545".clone(), entry_type: "Allow".clone(), rights: "Modify".clone(), acl_index: 4u32 },
                 ],
             },
             signature: files.SignatureInfo { status: "Valid".clone(), signer: "Contoso".clone(), message: "The signature is valid.".clone() },
@@ -565,10 +566,14 @@ test "ui security dialogs and properties ACL editor" {
         assert w2.slab.shown.find(props_path.child("sec_acl")) is .Some(_)
         assert w2.slab.shown.find(props_path.child("sec_owner")) is .Some(_)
         assert w2.slab.shown.find(props_path.child("sec_group")) is .Some(_)
+        assert w2.slab.shown.find(props_path.index(0u64).child("er_down")) is .Some(_)
+        assert w2.slab.shown.find(props_path.index(1u64).child("er_up")) is .Some(_)
         assert w2.slab.shown.find(props_path.child("sec_actions").child("sec_add")) is .Some(_)
         assert w2.slab.shown.find(props_path.child("sec_actions").child("sec_own")) is .Some(_)
         assert w2.slab.shown.find(props_path.child("sec_sig")) is .Some(_)
         assert w2.slab.shown.find(props_path.child("sig_signer")) is .Some(_)
+        let cmds = on_ui_core(mut st, Msg.MoveAccessEntry("work\\a.txt".clone(), 3u32, -1i64), move cmds)
+        assert st.app.toast == "Could not move access entry"
         let _ = cmds
     }
 }
