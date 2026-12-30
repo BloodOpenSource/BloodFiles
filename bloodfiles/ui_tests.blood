@@ -637,16 +637,32 @@ test "ui media preview play and stop buttons" {
         let sh = ui.FakeShell {}
         let text = ui.OutlineText {}
         let _ = w.step_with(st.clone(), mut sh, text, |s, mut v| { draw_ui(s, mut v) })
-        let media_path = ui.key("root").child("main").child("info_pane").child("info_scroll").child("pv_box").child("media_actions")
+        let pv_box = ui.key("root").child("main").child("info_pane").child("info_scroll").child("pv_box")
+        let media_path = pv_box.child("media_actions")
         assert w.slab.shown.find(media_path.child("play_btn")) is .Some(_)
+        assert w.slab.shown.find(media_path.child("pause_btn")) is .Some(_)
         assert w.slab.shown.find(media_path.child("stop_btn")) is .Some(_)
+        assert w.slab.shown.find(pv_box.child("media_seek_row").child("seek_back")) is .Some(_)
+        assert w.slab.shown.find(pv_box.child("media_seek_row").child("seek_fwd")) is .Some(_)
+        assert w.slab.shown.find(pv_box.child("media_seek_row").child("media_time")) is .Some(_)
         let cmds = ui.Cmds.new<Msg>()
         let cmds = on_ui_core(mut st, Msg.MediaStop, move cmds)
         assert !st.media_playing
         assert st.app.toast == "Stopped playback"
+        let cmds = on_ui_core(mut st, Msg.MediaPause, move cmds)
+        assert st.app.toast == "Nothing is playing"
+        let cmds = on_ui_core(mut st, Msg.MediaSeek(10000), move cmds)
+        assert st.app.toast == "Nothing is playing"
         let cmds = on_ui_core(mut st, Msg.MediaPlay("work\\missing.wav".clone()), move cmds)
         assert !st.media_playing
         assert st.app.toast == "Could not play media"
+        st.media_playing = true
+        st.media_path = "work\\tone.wav".clone()
+        st.media_position_ms = 5000
+        st.media_length_ms = 15000
+        let cmds = on_ui_core(mut st, Msg.WatchTick, move cmds)
+        assert !st.media_playing
+        assert !st.media_paused
         let _ = cmds
     }
 }

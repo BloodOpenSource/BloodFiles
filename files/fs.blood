@@ -880,6 +880,47 @@ pub fn media_stop() -> u32 needs { std.sys.Fs, WinFs, WinShell } {
     if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
 }
 
+pub fn media_pause() -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let rc = WinShell.media_pause()
+    if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
+}
+
+pub fn media_resume() -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let rc = WinShell.media_resume()
+    if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
+}
+
+pub fn media_seek(ms: u64) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let rc = WinShell.media_seek(ms)
+    if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
+}
+
+pub fn media_wait() -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let rc = WinShell.media_wait()
+    if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
+}
+
+pub fn parse_media_status_json(json: str) -> MediaStatus needs { std.sys.Fs, WinFs, WinShell } {
+    let info = MediaStatus {}
+    if json.len() == 0 { return info }
+    try {
+        let bytes = std.bytes.of_str(json)
+        let c = std.json.Cursor.new(bytes.view_of())
+        info.mode = c.str_or("mode", "stopped")?
+        info.position_ms = c.u64_or("position_ms", 0)?
+        info.length_ms = c.u64_or("length_ms", 0)?
+    } catch { std.json.Bad { .. } => {} }
+    info
+}
+
+pub fn media_status() -> MediaStatus needs { std.sys.Fs, WinFs, WinShell } {
+    let buf: Vec<u8> = Vec.filled<u8>(1024, 0)
+    let n = WinShell.media_status(mut buf)
+    if n <= 0 { return MediaStatus {} }
+    let json = native_str(buf, n)
+    parse_media_status_json(json)
+}
+
 pub fn launch_new_window(path: str) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
     let rc = WinShell.launch_new_window(std.bytes.of_str(path))
     if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }

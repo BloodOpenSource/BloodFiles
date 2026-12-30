@@ -71,6 +71,9 @@ pub enum Msg {
     RenameCancel
     MediaPlay(str)
     MediaStop
+    MediaPause
+    MediaResume
+    MediaSeek(i64)
     LoadMore
     RemoveFolderAlias(u64)
 }
@@ -112,7 +115,10 @@ pub struct UiState {
     pub rename_index: i64 = -1
     pub rename_text: str = ""
     pub media_playing: bool = false
+    pub media_paused: bool = false
     pub media_path: str = ""
+    pub media_position_ms: u64 = 0
+    pub media_length_ms: u64 = 0
     pub list_limit: u64 = 400u64
     pub preview_zoom: f32 = 1.0
     pub settings_page: u64 = 0
@@ -683,19 +689,65 @@ pub fn on_ui_core(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.
         Msg.MediaPlay(path) => {
             let rc = files.media_play(path.clone())
             if rc == files.FS_STATUS_SUCCESS {
+                let st = files.media_status()
                 s.media_playing = true
+                s.media_paused = false
                 s.media_path = path.clone()
+                s.media_position_ms = st.position_ms
+                s.media_length_ms = st.length_ms
                 s.app.toast = "Playing ${files.file_name(path)}".clone()
             } else {
                 s.media_playing = false
+                s.media_paused = false
                 s.media_path = "".clone()
+                s.media_position_ms = 0
+                s.media_length_ms = 0
                 s.app.toast = "Could not play media".clone()
+            }
+        },
+        Msg.MediaPause => {
+            if !s.media_playing {
+                s.app.toast = "Nothing is playing".clone()
+            } else if files.media_pause() == files.FS_STATUS_SUCCESS {
+                s.media_paused = true
+                s.app.toast = "Paused".clone()
+            } else {
+                s.app.toast = "Could not pause".clone()
+            }
+        },
+        Msg.MediaResume => {
+            if !s.media_playing {
+                s.app.toast = "Nothing is playing".clone()
+            } else if files.media_resume() == files.FS_STATUS_SUCCESS {
+                s.media_paused = false
+                s.app.toast = "Resumed".clone()
+            } else {
+                s.app.toast = "Could not resume".clone()
+            }
+        },
+        Msg.MediaSeek(delta) => {
+            if !s.media_playing {
+                s.app.toast = "Nothing is playing".clone()
+            } else {
+                let cur = s.media_position_ms.to_i64()
+                let target = if delta < 0 { if cur + delta < 0 { 0i64 } else { cur + delta } } else { cur + delta }
+                let mut_ms = target.to_u64()
+                if s.media_length_ms > 0 && mut_ms > s.media_length_ms { mut_ms = s.media_length_ms }
+                if files.media_seek(mut_ms) == files.FS_STATUS_SUCCESS {
+                    s.media_position_ms = mut_ms
+                    s.app.toast = "Seek to ${format_media_time(mut_ms)}".clone()
+                } else {
+                    s.app.toast = "Could not seek".clone()
+                }
             }
         },
         Msg.MediaStop => {
             let _ = files.media_stop()
             s.media_playing = false
+            s.media_paused = false
             s.media_path = "".clone()
+            s.media_position_ms = 0
+            s.media_length_ms = 0
             s.app.toast = "Stopped playback".clone()
         },
         Msg.LoadMore => {
@@ -742,6 +794,17 @@ pub fn on_ui_core(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.
                     files.state_refresh(mut s.app, s.settings.clone(), s.tags.clone())
                     refresh_home(mut s)
                     refresh_preview_data(mut s)
+                }
+            }
+            if s.media_playing {
+                let ms = files.media_status()
+                s.media_position_ms = ms.position_ms
+                s.media_length_ms = ms.length_ms
+                if ms.mode != "playing" && ms.mode != "paused" {
+                    s.media_playing = false
+                    s.media_paused = false
+                } else {
+                    s.media_paused = ms.mode == "paused"
                 }
             }
         },
@@ -1045,6 +1108,19 @@ fn draw_toolbar(mut v: ui.View<Msg>, s: UiState, t: ui.Theme) {
         bar_button(mut v, "settings", "Settings", t, false, false, ui.Sizing.fixed(62.0), Msg.Action("OpenSettings".clone()))
         bar_button(mut v, "theme", if s.theme_dark { "Light" } else { "Dark" }, t, false, false, ui.Sizing.fixed(46.0), Msg.Action("ToggleAppTheme".clone()))
     }
+}
+
+fn format_media_time(ms: u64) -> str {
+    let total = ms / 1000u64
+    let secs = total % 60u64
+    let mins = (total / 60u64) % 60u64
+    let hours = total / 3600u64
+    let sec_text = if secs < 10 { "0${secs}" } else { "${secs}" }
+    if hours > 0 {
+        let min_text = if mins < 10 { "0${mins}" } else { "${mins}" }
+        return "${hours}:${min_text}:${sec_text}"
+    }
+    "${mins}:${sec_text}"
 }
 
 fn format_layout_label(mode: files.LayoutMode) -> str {
@@ -1470,10 +1546,21 @@ fn draw_preview_pane(mut v: ui.View<Msg>, s: UiState, t: ui.Theme) {
         if pv.kind == .Media && pv.path.len() > 0 {
             v.row("media_actions", ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 4.0, align: .Center }) { mut v =>
                 bar_button(mut v, "play_btn", "Play", t, true, false, ui.Sizing.hug(), Msg.MediaPlay(pv.path.clone()))
+                if s.media_paused {
+                    bar_button(mut v, "pause_btn", "Resume", t, false, false, ui.Sizing.hug(), Msg.MediaResume)
+                } else {
+                    bar_button(mut v, "pause_btn", "Pause", t, false, false, ui.Sizing.hug(), Msg.MediaPause)
+                }
                 bar_button(mut v, "stop_btn", "Stop", t, false, false, ui.Sizing.hug(), Msg.MediaStop)
                 if s.media_playing && files.path_equals(s.media_path.clone(), pv.path.clone()) {
-                    v.text("playing", "Playing", v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5 } }))
+                    let label = if s.media_paused { "Paused".clone() } else { "Playing".clone() }
+                    v.text("playing", label, v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5 } }))
                 }
+            }
+            v.row("media_seek_row", ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 4.0, align: .Center }) { mut v =>
+                bar_button(mut v, "seek_back", "-10s", t, false, false, ui.Sizing.hug(), Msg.MediaSeek(-10000))
+                bar_button(mut v, "seek_fwd", "+10s", t, false, false, ui.Sizing.hug(), Msg.MediaSeek(10000))
+                v.text("media_time", "${format_media_time(s.media_position_ms)} / ${format_media_time(s.media_length_ms)}", v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5 } }))
             }
         }
         if pv.kind == .Image && pv.path.len() > 0 {

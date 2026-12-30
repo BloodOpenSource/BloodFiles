@@ -773,6 +773,18 @@ test "media playback wrappers handle missing files" {
         assert media_stop() == FS_STATUS_SUCCESS
         assert media_play("no-such-media-file.wav".clone()) != FS_STATUS_SUCCESS
         assert media_play_wait("no-such-media-file.wav".clone()) != FS_STATUS_SUCCESS
+        assert media_pause() != FS_STATUS_SUCCESS
+        assert media_resume() != FS_STATUS_SUCCESS
+        assert media_seek(1000u64) != FS_STATUS_SUCCESS
+        assert media_wait() == FS_STATUS_SUCCESS
+        let st = media_status()
+        assert st.mode == "stopped"
+        assert st.position_ms == 0 && st.length_ms == 0
+        let json = "{\"mode\":\"playing\",\"position_ms\":1234,\"length_ms\":5678}"
+        let parsed = parse_media_status_json(json)
+        assert parsed.mode == "playing"
+        assert parsed.position_ms == 1234 && parsed.length_ms == 5678
+        assert parse_media_status_json("bad".clone()).mode == "stopped"
     }
 }
 

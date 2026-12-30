@@ -708,6 +708,14 @@ pub struct SecurityInfo {
     pub error: str = ""
 }
 
+/// MCI playback state for the current media alias.
+@derive(std.Json)
+pub struct MediaStatus {
+    pub mode: str = "stopped"
+    pub position_ms: u64 = 0
+    pub length_ms: u64 = 0
+}
+
 /// An entry in the native Windows shell context menu.
 @derive(std.Json)
 pub struct ShellMenuEntry {

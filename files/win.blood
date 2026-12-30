@@ -55,6 +55,11 @@ pub shareable extern service WinShell {
     fn media_play(path: [u8]) -> i32 = "bloodfiles_media_play"
     fn media_play_wait(path: [u8]) -> i32 = "bloodfiles_media_play_wait"
     fn media_stop() -> i32 = "bloodfiles_media_stop"
+    fn media_pause() -> i32 = "bloodfiles_media_pause"
+    fn media_resume() -> i32 = "bloodfiles_media_resume"
+    fn media_seek(ms: u64) -> i32 = "bloodfiles_media_seek"
+    fn media_status(mut out: [u8]) -> i32 = "bloodfiles_media_status"
+    fn media_wait() -> i32 = "bloodfiles_media_wait"
     fn launch_new_window(path: [u8]) -> i32 = "bloodfiles_launch_new_window"
 }
 

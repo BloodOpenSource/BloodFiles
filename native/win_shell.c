@@ -250,12 +250,31 @@ static int32_t bf_media_open_play(const wchar_t *wpath) {
         err = mciSendStringW(cmd, NULL, 0, NULL);
     }
     if (err != 0) return 1;
+    mciSendStringW(L"set bfmedia time format milliseconds", NULL, 0, NULL);
     err = mciSendStringW(L"play bfmedia", NULL, 0, NULL);
     if (err != 0) {
         mciSendStringW(L"close bfmedia", NULL, 0, NULL);
         return 1;
     }
     return 0;
+}
+
+static int bf_media_alias_mode(wchar_t *mode, size_t cap) {
+    mode[0] = 0;
+    if (mciSendStringW(L"status bfmedia mode", mode, (UINT)cap, NULL) != 0) {
+        mode[0] = 0;
+        return 0;
+    }
+    return 1;
+}
+
+static uint64_t bf_media_alias_value(const wchar_t *what) {
+    wchar_t buf[64];
+    buf[0] = 0;
+    wchar_t cmd[64];
+    _snwprintf(cmd, 64, L"status bfmedia %ls", what);
+    if (mciSendStringW(cmd, buf, 64, NULL) != 0) return 0;
+    return _wcstoui64(buf, NULL, 10);
 }
 
 int32_t bloodfiles_media_play(const uint8_t *path, size_t plen) {
@@ -278,6 +297,74 @@ int32_t bloodfiles_media_play_wait(const uint8_t *path, size_t plen) {
     for (int i = 0; i < 24000; i++) {
         mode[0] = 0;
         if (mciSendStringW(L"status bfmedia mode", mode, 64, NULL) != 0) break;
+        if (_wcsicmp(mode, L"playing") != 0 && _wcsicmp(mode, L"paused") != 0) break;
+        Sleep(25);
+    }
+    mciSendStringW(L"stop bfmedia", NULL, 0, NULL);
+    mciSendStringW(L"close bfmedia", NULL, 0, NULL);
+    return 0;
+}
+
+int32_t bloodfiles_media_pause(void) {
+    wchar_t mode[64];
+    if (!bf_media_alias_mode(mode, 64)) return 1;
+    if (_wcsicmp(mode, L"paused") == 0) return 0;
+    if (_wcsicmp(mode, L"playing") != 0) return 1;
+    return mciSendStringW(L"pause bfmedia", NULL, 0, NULL) == 0 ? 0 : 1;
+}
+
+int32_t bloodfiles_media_resume(void) {
+    wchar_t mode[64];
+    if (!bf_media_alias_mode(mode, 64)) return 1;
+    if (_wcsicmp(mode, L"playing") == 0) return 0;
+    if (_wcsicmp(mode, L"paused") == 0) {
+        return mciSendStringW(L"resume bfmedia", NULL, 0, NULL) == 0 ? 0 : 1;
+    }
+    if (_wcsicmp(mode, L"stopped") == 0 || _wcsicmp(mode, L"open") == 0) {
+        return mciSendStringW(L"play bfmedia", NULL, 0, NULL) == 0 ? 0 : 1;
+    }
+    return 1;
+}
+
+int32_t bloodfiles_media_seek(uint64_t ms) {
+    wchar_t mode[64];
+    if (!bf_media_alias_mode(mode, 64)) return 1;
+    uint64_t len = bf_media_alias_value(L"length");
+    uint64_t target = ms;
+    if (len > 0 && target > len) target = len;
+    wchar_t cmd[128];
+    _snwprintf(cmd, 128, L"seek bfmedia to %llu", (unsigned long long)target);
+    if (mciSendStringW(cmd, NULL, 0, NULL) != 0) return 1;
+    if (_wcsicmp(mode, L"playing") == 0) {
+        if (mciSendStringW(L"play bfmedia", NULL, 0, NULL) != 0) return 1;
+    }
+    return 0;
+}
+
+int32_t bloodfiles_media_status(uint8_t *out, size_t out_cap) {
+    wchar_t mode[64];
+    int open = bf_media_alias_mode(mode, 64);
+    if (!open) _snwprintf(mode, 64, L"stopped");
+    uint64_t pos = open ? bf_media_alias_value(L"position") : 0;
+    uint64_t len = open ? bf_media_alias_value(L"length") : 0;
+    bf_buf b;
+    bf_buf_init(&b);
+    bf_buf_append(&b, "{");
+    bf_buf_key_wide(&b, "mode", mode);
+    bf_buf_append(&b, ",");
+    bf_buf_key_u64(&b, "position_ms", pos);
+    bf_buf_append(&b, ",");
+    bf_buf_key_u64(&b, "length_ms", len);
+    bf_buf_append(&b, "}");
+    int32_t rc = bf_copy_out(&b, out, out_cap);
+    bf_buf_free(&b);
+    return rc;
+}
+
+int32_t bloodfiles_media_wait(void) {
+    wchar_t mode[64];
+    for (int i = 0; i < 24000; i++) {
+        if (!bf_media_alias_mode(mode, 64)) break;
         if (_wcsicmp(mode, L"playing") != 0 && _wcsicmp(mode, L"paused") != 0) break;
         Sleep(25);
     }
