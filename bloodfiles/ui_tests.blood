@@ -466,10 +466,19 @@ test "ui security dialogs and properties ACL editor" {
         let text = ui.OutlineText {}
         let _ = w.step_with(st.clone(), mut sh, text, |s, mut v| { draw_ui(s, mut v) })
         assert w.slab.shown.find(ui.key("root").child("dialog_overlay").child("dialog").child("df1")) is .Some(_)
-        assert w.slab.shown.find(ui.key("root").child("dialog_overlay").child("dialog").child("acl_opts").child("acl_opt_0")) is .Some(_)
-        assert w.slab.shown.find(ui.key("root").child("dialog_overlay").child("dialog").child("acl_opts").child("acl_opt_1")) is .Some(_)
+        let dlg_key = ui.key("root").child("dialog_overlay").child("dialog")
+        assert w.slab.shown.find(dlg_key.child("acl_opts").child("acl_opt_0")) is .Some(_)
+        assert w.slab.shown.find(dlg_key.child("acl_opts").child("acl_opt_1")) is .Some(_)
+        assert w.slab.shown.find(dlg_key.child("acl_rights").child("acl_rights_0")) is .Some(_)
+        assert w.slab.shown.find(dlg_key.child("acl_rights").child("acl_rights_3")) is .Some(_)
+        assert w.slab.shown.find(dlg_key.child("acl_inherit").child("acl_inherit_0")) is .Some(_)
+        assert w.slab.shown.find(dlg_key.child("acl_inherit").child("acl_inherit_3")) is .Some(_)
         let cmds = on_ui_core(mut st, Msg.DialogOption(1u64), move cmds)
         assert st.app.dialog.selected == 1u64
+        let cmds = on_ui_core(mut st, Msg.DialogOption2(1u64), move cmds)
+        assert st.app.dialog.selected2 == 1u64
+        let cmds = on_ui_core(mut st, Msg.DialogOption3(2u64), move cmds)
+        assert st.app.dialog.selected3 == 2u64
         let cmds = on_ui_core(mut st, Msg.DialogCancel, move cmds)
         assert st.app.dialog.kind == .None
         let cmds = on_ui_core(mut st, Msg.OpenSecurityOwner("work\\a.txt".clone()), move cmds)

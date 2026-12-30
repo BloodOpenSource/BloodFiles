@@ -1056,9 +1056,57 @@ pub fn security_set_owner(path: str, sid: str) -> u32 needs { std.sys.Fs, WinFs,
     if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
 }
 
-pub fn security_add_ace(path: str, sid: str, allow: bool) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
-    let rc = WinShell.security_add_ace(std.bytes.of_str(path), std.bytes.of_str(sid), allow)
+pub fn security_rights_options() -> Vec<str> {
+    ["Read", "Read & execute", "Modify", "Full control"]
+}
+
+pub fn security_inheritance_options() -> Vec<str> {
+    ["This folder only", "Subfolders and files", "Subfolders only", "Files only"]
+}
+
+pub fn security_rights_label(level: u32) -> str {
+    match level {
+        0 => "Read".clone(),
+        1 => "Read & execute".clone(),
+        2 => "Modify".clone(),
+        _ => "Full control".clone(),
+    }
+}
+
+pub fn security_inheritance_label(mode: u32) -> str {
+    match mode {
+        0 => "This folder only".clone(),
+        1 => "Subfolders and files".clone(),
+        2 => "Subfolders only".clone(),
+        _ => "Files only".clone(),
+    }
+}
+
+pub fn security_rights_from_name(name: str) -> Option<u32> {
+    let q = ascii_lower(std.text.trim(name))
+    if q == "read" { return .Some(0u32) }
+    if q == "read-execute" || q == "read_execute" || q == "read & execute" || q == "rx" { return .Some(1u32) }
+    if q == "modify" || q == "write" { return .Some(2u32) }
+    if q == "full" || q == "fullcontrol" || q == "full-control" || q == "full control" { return .Some(3u32) }
+    .None
+}
+
+pub fn security_inheritance_from_name(name: str) -> Option<u32> {
+    let q = ascii_lower(std.text.trim(name))
+    if q == "folder" || q == "this" || q == "none" { return .Some(0u32) }
+    if q == "all" || q == "subfolders+files" || q == "subfolders-and-files" || q == "inherit" { return .Some(1u32) }
+    if q == "subfolders" || q == "containers" { return .Some(2u32) }
+    if q == "files" || q == "objects" { return .Some(3u32) }
+    .None
+}
+
+pub fn security_add_ace_ex(path: str, sid: str, allow: bool, rights_level: u32, inheritance_mode: u32) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let rc = WinShell.security_add_ace_ex(std.bytes.of_str(path), std.bytes.of_str(sid), allow, rights_level, inheritance_mode)
     if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
+}
+
+pub fn security_add_ace(path: str, sid: str, allow: bool) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    security_add_ace_ex(path, sid, allow, 2u32, 1u32)
 }
 
 pub fn security_remove_ace(path: str, index: u32) -> u32 needs { std.sys.Fs, WinFs, WinShell } {

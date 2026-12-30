@@ -222,9 +222,12 @@ Implemented in Blood with Windows-native shims:
 - Properties pages (general, drive, hashes, security owner/group/ACE entries
   for files and folders, signature status/signer/issuer/message, ADS), with an
   in-app Security section in the Properties dialog that lists entries, removes
-  entries by raw ACL index, adds Allow/Deny entries and changes the owner. The
-  security helpers accept SID strings or account names (`Users`,
-  `BUILTIN\Users`, `DOMAIN\user`). Git status/info/branches/log/checkout/
+  entries by raw ACL index, adds Allow/Deny entries with a rights level (Read,
+  Read & execute, Modify, Full control) and inheritance mode (This folder
+  only, Subfolders and files, Subfolders only, Files only), and changes the
+  owner. The security helpers accept SID strings or account names (`Users`,
+  `BUILTIN\Users`, `DOMAIN\user`); `security add` accepts `--rights` and
+  `--inherit` flags. Git status/info/branches/log/checkout/
   init/clone/fetch/pull/push via the installed `git` CLI.
 - Drives/volumes, known folders, WSL distro registry, network locations
   (`WNet`), shell execute/open/explore/terminal/Properties, clipboard file
@@ -249,11 +252,13 @@ Known approximations and unsupported features:
   not implemented; sync status is attribute/path-based. `open_properties`
   launches the Windows shell properties dialog rather than an in-app editor.
 - **Security** exposes owner, group and ACE read plus owner set/add/remove ACE
-  helpers through the CLI/FFI, and the Properties dialog offers a basic ACL
-  editor (list/remove entries, add Allow/Deny entries with full read/write/
-  execute/delete rights, change owner). Advanced ACL editing (fine-grained
-  rights, inheritance flags, audit/mandatory-label entries and multi-ACE
-  replacement) is not implemented.
+  helpers through the CLI/FFI, and the Properties dialog offers an ACL editor
+  (list/remove entries, add Allow/Deny entries with Read, Read & execute,
+  Modify or Full control rights and folder/subfolder/file inheritance modes,
+  change owner; Windows only stores inheritance flags on folders, so on files
+  the entry applies to the file itself). Advanced ACL editing (individual
+  fine-grained permission bits, ACE reordering, audit/mandatory-label entries
+  and multi-ACE replacement) is not implemented.
 - **UI coverage**: the desktop shell wires navigation, keyboard selection,
   path editing, live folder refresh, layout/sort/group, search, preview/info
   (including zoom), dialogs (including alternate data streams), palette, status

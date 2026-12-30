@@ -327,6 +327,10 @@ pub fn security_ace_dialog(path: str) -> DialogModel {
     model.input = "".clone()
     model.options = ["Allow", "Deny"]
     model.selected = 0
+    model.options2 = security_rights_options()
+    model.selected2 = 2
+    model.options3 = security_inheritance_options()
+    model.selected3 = 1
     model.paths = [path.clone()]
     model
 }
@@ -429,6 +433,10 @@ pub fn validate_dialog(model: DialogModel) -> Option<str> {
         .AddAccessEntry | .SetOwner => {
             let principal = std.text.trim(model.input.clone())
             if principal.len() == 0 { return .Some("Enter a user, group, or SID".clone()) }
+            if model.kind == .AddAccessEntry {
+                if model.selected2 >= model.options2.len() { return .Some("Choose access rights".clone()) }
+                if model.selected3 >= model.options3.len() { return .Some("Choose inheritance".clone()) }
+            }
             .None
         },
         .CropImage => {
@@ -458,6 +466,18 @@ pub fn dialog_to_text(model: DialogModel) -> str {
         for i in 0..model.options.len() {
             let mark = if i == model.selected { ">" } else { " " }
             out.push("${mark} ${model.options[i]}")
+        }
+    }
+    if model.options2.len() > 0 {
+        for i in 0..model.options2.len() {
+            let mark = if i == model.selected2 { ">" } else { " " }
+            out.push("${mark} ${model.options2[i]}")
+        }
+    }
+    if model.options3.len() > 0 {
+        for i in 0..model.options3.len() {
+            let mark = if i == model.selected3 { ">" } else { " " }
+            out.push("${mark} ${model.options3[i]}")
         }
     }
     if model.error.len() > 0 { out.push("Error: ${model.error}") }

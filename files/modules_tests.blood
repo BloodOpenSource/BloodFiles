@@ -417,9 +417,28 @@ test "dialogs model and validation" {
     assert ace.kind == .AddAccessEntry
     assert ace.options.len() == 2
     assert ace.selected == 0
+    assert ace.options2.len() == 4 && ace.selected2 == 2
+    assert ace.options3.len() == 4 && ace.selected3 == 1
     assert validate_dialog(ace.clone()) is .Some(_)
     ace.input = "  BUILTIN\\Users  ".clone()
     assert validate_dialog(ace.clone()) is .None
+    ace.selected2 = 1
+    ace.selected3 = 2
+    assert validate_dialog(ace.clone()) is .None
+    let bad_ace = ace.clone()
+    bad_ace.selected2 = 99
+    assert validate_dialog(bad_ace.clone()) is .Some(_)
+    bad_ace.selected2 = 0
+    bad_ace.selected3 = 99
+    assert validate_dialog(bad_ace) is .Some(_)
+    assert security_rights_from_name("read-execute".clone()) is .Some(1u32)
+    assert security_rights_from_name("full".clone()) is .Some(3u32)
+    assert security_rights_from_name("bogus".clone()) is .None
+    assert security_inheritance_from_name("subfolders".clone()) is .Some(2u32)
+    assert security_inheritance_from_name("files".clone()) is .Some(3u32)
+    assert security_inheritance_from_name("bogus".clone()) is .None
+    assert security_rights_label(0u32) == "Read"
+    assert security_inheritance_label(3u32) == "Files only"
     let owner = security_owner_dialog("C:\\Docs".clone())
     assert owner.kind == .SetOwner
     assert validate_dialog(owner.clone()) is .Some(_)

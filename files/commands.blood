@@ -1032,13 +1032,16 @@ pub fn confirm_dialog(mut app: AppState, mut settings: Settings, mut tags: TagSt
             if model.paths.len() > 0 {
                 let principal = std.text.trim(model.input.clone())
                 let allow = model.selected == 0
-                let rc = security_add_ace(model.paths[0].clone(), principal.clone(), allow)
+                let rights = model.selected2.to_u32()
+                let inherit = model.selected3.to_u32()
+                let rc = security_add_ace_ex(model.paths[0].clone(), principal.clone(), allow, rights, inherit)
                 if rc != FS_STATUS_SUCCESS {
                     app.dialog.error = "Could not update permissions for ${principal}".clone()
                     return app.dialog.error.clone()
                 }
                 state_update_properties(mut app, settings.clone())
-                mut_msg = if allow { "Allowed ${principal}" } else { "Denied ${principal}" }
+                let verb = if allow { "Allowed" } else { "Denied" }
+                mut_msg = "${verb} ${principal} (${security_rights_label(rights)})"
             }
         },
         .SetOwner => {

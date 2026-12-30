@@ -287,7 +287,7 @@ fn print_help() needs { std.sys.Stdio } {
     out_line("  drives [--json] | wsl [--json] | network [--json]")
     out_line("  drive format|eject <root>")
     out_line("  recycle list|info|empty|restore <index|path>")
-    out_line("  security <path> [--json] | security owner|add|remove <path> ...")
+    out_line("  security <path> [--json] | security owner|add|remove <path> ... [--rights ...] [--inherit ...]")
     out_line("  signature <path> [--json]")
     out_line("  shell-menu <path> [--list] [--json]  Native Windows shell context menu")
     out_line("  media play <path> [--wait] [--start ms] | media stop   Audio/video playback (MCI)")
@@ -1267,7 +1267,7 @@ fn cmd_recycle(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.
 }
 
 fn cmd_security(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell } {
-    let pos = positionals(args.clone(), [])
+    let pos = positionals(args.clone(), ["--rights", "--inherit"])
     if pos.len() == 0 { err_line("security: missing path"); return 1 }
     let sub = files.ascii_lower(pos[0].clone())
     if sub == "owner" || sub == "set-owner" {
@@ -1278,11 +1278,27 @@ fn cmd_security(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
         return 0
     }
     if sub == "add" || sub == "add-ace" {
-        if pos.len() < 3 { err_line("security add: usage: security add <path> <sid> [--deny]"); return 1 }
+        if pos.len() < 3 { err_line("security add: usage: security add <path> <sid> [--deny] [--rights read|read-execute|modify|full] [--inherit folder|all|subfolders|files]"); return 1 }
         let allow = !has_flag(args.clone(), "--deny")
-        let rc = files.security_add_ace(pos[1].clone(), pos[2].clone(), allow)
+        let rights = 2u32
+        match get_opt(args.clone(), "--rights") {
+            .Some(v) => match files.security_rights_from_name(v) {
+                .Some(r) => { rights = r },
+                .None => { err_line("security add: --rights must be read|read-execute|modify|full"); return 1 },
+            },
+            .None => {},
+        }
+        let inherit = 1u32
+        match get_opt(args.clone(), "--inherit") {
+            .Some(v) => match files.security_inheritance_from_name(v) {
+                .Some(m) => { inherit = m },
+                .None => { err_line("security add: --inherit must be folder|all|subfolders|files"); return 1 },
+            },
+            .None => {},
+        }
+        let rc = files.security_add_ace_ex(pos[1].clone(), pos[2].clone(), allow, rights, inherit)
         if rc != files.FS_STATUS_SUCCESS { err_line("security add: failed"); return 1 }
-        out_line("ace added")
+        out_line("ace added (${files.security_rights_label(rights)}, ${files.security_inheritance_label(inherit)})")
         return 0
     }
     if sub == "remove" || sub == "remove-ace" {

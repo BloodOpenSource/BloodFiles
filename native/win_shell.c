@@ -1097,7 +1097,25 @@ int32_t bloodfiles_security_set_owner(const uint8_t *path, size_t plen, const ui
     return err == ERROR_SUCCESS ? 0 : 1;
 }
 
-int32_t bloodfiles_security_add_ace(const uint8_t *path, size_t plen, const uint8_t *sid, size_t slen, int32_t allow) {
+static DWORD bf_security_rights_mask(uint32_t level) {
+    switch (level) {
+        case 0: return FILE_GENERIC_READ;
+        case 1: return FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
+        case 2: return FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE;
+        default: return FILE_ALL_ACCESS;
+    }
+}
+
+static BYTE bf_security_inheritance_flags(uint32_t mode) {
+    switch (mode) {
+        case 0: return 0;
+        case 2: return CONTAINER_INHERIT_ACE;
+        case 3: return OBJECT_INHERIT_ACE;
+        default: return SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+    }
+}
+
+int32_t bloodfiles_security_add_ace_ex(const uint8_t *path, size_t plen, const uint8_t *sid, size_t slen, int32_t allow, uint32_t rights_level, uint32_t inheritance_mode) {
     wchar_t *wpath = bf_utf8_to_wide(path, plen);
     wchar_t *wsid = bf_utf8_to_wide(sid, slen);
     if (!wpath || !wsid) { free(wpath); free(wsid); return 1; }
@@ -1113,9 +1131,9 @@ int32_t bloodfiles_security_add_ace(const uint8_t *path, size_t plen, const uint
     if (err != ERROR_SUCCESS) { free(longp); LocalFree(psid); return 1; }
     EXPLICIT_ACCESS_W ea;
     memset(&ea, 0, sizeof ea);
-    ea.grfAccessPermissions = FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE;
+    ea.grfAccessPermissions = bf_security_rights_mask(rights_level);
     ea.grfAccessMode = allow ? GRANT_ACCESS : DENY_ACCESS;
-    ea.grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+    ea.grfInheritance = bf_security_inheritance_flags(inheritance_mode);
     ea.Trustee.TrusteeForm = TRUSTEE_IS_SID;
     ea.Trustee.TrusteeType = TRUSTEE_IS_USER;
     ea.Trustee.ptstrName = (LPWSTR)psid;
@@ -1129,6 +1147,10 @@ int32_t bloodfiles_security_add_ace(const uint8_t *path, size_t plen, const uint
     LocalFree(psid);
     free(longp);
     return err == ERROR_SUCCESS ? 0 : 1;
+}
+
+int32_t bloodfiles_security_add_ace(const uint8_t *path, size_t plen, const uint8_t *sid, size_t slen, int32_t allow) {
+    return bloodfiles_security_add_ace_ex(path, plen, sid, slen, allow, 2u, 1u);
 }
 
 int32_t bloodfiles_security_remove_ace(const uint8_t *path, size_t plen, uint32_t index) {

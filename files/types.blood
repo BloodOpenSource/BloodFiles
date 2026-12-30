@@ -639,6 +639,10 @@ pub struct DialogModel {
     pub input4: str = ""
     pub options: Vec<str> = Vec.new()
     pub selected: u64 = 0
+    pub options2: Vec<str> = Vec.new()
+    pub selected2: u64 = 0
+    pub options3: Vec<str> = Vec.new()
+    pub selected3: u64 = 0
     pub paths: Vec<str> = Vec.new()
     pub error: str = ""
     pub confirm_label: str = "OK"

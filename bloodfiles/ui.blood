@@ -36,6 +36,8 @@ pub enum Msg {
     DialogInput3(str)
     DialogInput4(str)
     DialogOption(u64)
+    DialogOption2(u64)
+    DialogOption3(u64)
     DialogConfirm
     DialogCancel
     PaletteQuery(str)
@@ -668,6 +670,8 @@ pub fn on_ui_core(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.
         Msg.DialogInput3(text) => { s.app.dialog.input3 = text },
         Msg.DialogInput4(text) => { s.app.dialog.input4 = text },
         Msg.DialogOption(i) => { s.app.dialog.selected = i },
+        Msg.DialogOption2(i) => { s.app.dialog.selected2 = i },
+        Msg.DialogOption3(i) => { s.app.dialog.selected3 = i },
         Msg.DialogConfirm => { s.context_index = -1;
             let _ = files.confirm_dialog(mut s.app, mut s.settings, mut s.tags)
             s.theme_dark = files.Settings.effective_dark(s.settings.clone(), true)
@@ -2114,6 +2118,20 @@ fn draw_dialog(mut v: ui.View<Msg>, s: UiState, t: ui.Theme) {
                         for i in 0..dlg.options.len() {
                             let active = dlg.selected == i
                             bar_button(mut v, "acl_opt_${i}", dlg.options[i].clone(), t, active, active, ui.Sizing.fill(), Msg.DialogOption(i))
+                        }
+                    }
+                    v.text("acl_rights_label", "Rights", v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5 } }))
+                    v.row("acl_rights", ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 4.0 }) { mut v =>
+                        for i in 0..dlg.options2.len() {
+                            let active = dlg.selected2 == i
+                            bar_button(mut v, "acl_rights_${i}", dlg.options2[i].clone(), t, active, active, ui.Sizing.fill(), Msg.DialogOption2(i))
+                        }
+                    }
+                    v.text("acl_inherit_label", "Inheritance", v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5 } }))
+                    v.row("acl_inherit", ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 4.0 }) { mut v =>
+                        for i in 0..dlg.options3.len() {
+                            let active = dlg.selected3 == i
+                            bar_button(mut v, "acl_inherit_${i}", dlg.options3[i].clone(), t, active, active, ui.Sizing.fill(), Msg.DialogOption3(i))
                         }
                     }
                 },
