@@ -840,6 +840,9 @@ pub fn dispatch_action(mut app: AppState, mut settings: Settings, mut tags: TagS
     } else if code == "GitClone" {
         app.dialog = git_clone_dialog(dir.clone())
         mut_msg = "Clone repository".clone()
+    } else if code == "AddFolderAlias" {
+        app.dialog = folder_alias_dialog(FolderAlias {})
+        mut_msg = "Add folder alias".clone()
     } else if code == "GoToFolderAlias" {
         if settings.folder_aliases.len() > 0 {
             let alias = settings.folder_aliases[0].clone()

@@ -71,6 +71,8 @@ pub enum Msg {
     RenameCancel
     MediaPlay(str)
     MediaStop
+    LoadMore
+    RemoveFolderAlias(u64)
 }
 
 pub struct IconCacheEntry {
@@ -111,11 +113,13 @@ pub struct UiState {
     pub rename_text: str = ""
     pub media_playing: bool = false
     pub media_path: str = ""
+    pub list_limit: u64 = 400u64
     pub preview_zoom: f32 = 1.0
     pub settings_page: u64 = 0
     pub window_title: str = ""
 }
 
+const LIST_PAGE: u64 = 400u64
 const C_ACCENT: u32 = 0x0078D4u32
 const C_ACCENT_DARK: u32 = 0x106EBEu32
 const C_GREEN: u32 = 0x107C10u32
@@ -434,6 +438,7 @@ fn open_path_from_ui(mut s: UiState, path: str, record: bool) needs { std.sys.Fs
     files.state_navigate(mut s.app, path.clone(), record, s.settings.clone(), s.tags.clone())
     if !files.is_special_path(path.clone()) { files.remember_path(mut s.settings, path) }
     s.query = "".clone()
+    s.list_limit = LIST_PAGE
     refresh_home(mut s)
     refresh_preview_data(mut s)
 }
@@ -515,6 +520,7 @@ pub fn on_ui_core(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.
         Msg.Back => { s.context_index = -1;
             files.state_go_back(mut s.app, s.settings.clone(), s.tags.clone())
             s.query = "".clone()
+            s.list_limit = LIST_PAGE
             refresh_home(mut s)
             refresh_preview_data(mut s)
             persist_ui_state(s.clone())
@@ -522,6 +528,7 @@ pub fn on_ui_core(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.
         Msg.Forward => { s.context_index = -1;
             files.state_go_forward(mut s.app, s.settings.clone(), s.tags.clone())
             s.query = "".clone()
+            s.list_limit = LIST_PAGE
             refresh_home(mut s)
             refresh_preview_data(mut s)
             persist_ui_state(s.clone())
@@ -529,6 +536,7 @@ pub fn on_ui_core(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.
         Msg.Up => { s.context_index = -1;
             files.state_go_up(mut s.app, s.settings.clone(), s.tags.clone())
             s.query = "".clone()
+            s.list_limit = LIST_PAGE
             refresh_home(mut s)
             refresh_preview_data(mut s)
             persist_ui_state(s.clone())
@@ -545,6 +553,7 @@ pub fn on_ui_core(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.
         Msg.NewTab => { s.context_index = -1;
             let _ = files.state_open_tab(mut s.app, files.PATH_HOME.clone())
             files.state_refresh(mut s.app, s.settings.clone(), s.tags.clone())
+            s.list_limit = LIST_PAGE
             s.app.toast = "New tab".clone()
             persist_ui_state(s.clone())
         },
@@ -559,6 +568,7 @@ pub fn on_ui_core(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.
         Msg.ActivateTab(idx) => { s.context_index = -1;
             if idx < s.app.tabs.len() {
                 s.app.active_tab = s.app.tabs[idx].id
+                s.list_limit = LIST_PAGE
                 refresh_preview_data(mut s)
                 persist_ui_state(s.clone())
             }
@@ -585,6 +595,7 @@ pub fn on_ui_core(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.
                     s.settings.previous_searches = files.push_previous_search(s.settings.previous_searches.clone(), s.query.clone(), 20)
                 }
                 files.state_refresh(mut s.app, s.settings.clone(), s.tags.clone())
+                s.list_limit = LIST_PAGE
                 s.app.toast = if active_search { "Search results" } else { "" }
                 persist_ui_state(s.clone())
             }
@@ -686,6 +697,22 @@ pub fn on_ui_core(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.
             s.media_playing = false
             s.media_path = "".clone()
             s.app.toast = "Stopped playback".clone()
+        },
+        Msg.LoadMore => {
+            s.list_limit += LIST_PAGE
+        },
+        Msg.RemoveFolderAlias(idx) => {
+            if idx < s.settings.folder_aliases.len() {
+                let name = s.settings.folder_aliases[idx].name.clone()
+                let keep: Vec<files.FolderAlias> = []
+                for i in 0..s.settings.folder_aliases.len() {
+                    if i != idx { keep.push(s.settings.folder_aliases[i].clone()) }
+                }
+                s.settings.folder_aliases = keep
+                s.app.toast = "Removed alias ${name}".clone()
+                refresh_home(mut s)
+                persist_ui_state(s.clone())
+            }
         },
         Msg.PaletteQuery(text) => { s.palette_query = text },
         Msg.PalettePick(code) => { s.context_index = -1;
@@ -1322,18 +1349,22 @@ fn draw_details(mut v: ui.View<Msg>, s: UiState, t: ui.Theme, tab: files.TabStat
             }
         }
         let groups = tab.groups.clone()
+        let limit = s.list_limit
+        let rendered = 0u64
         let mut_count = 0u64
         for g in groups {
+            if rendered >= limit { break }
             if g.label.len() > 0 {
                 v.text("group_${mut_count}", g.label.clone(), v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5, face: ui.FACE_MEDIUM }, pad: ui.Insets.xy(6.0, 4.0) }))
                 mut_count += 1
             }
             for it in g.items {
+                if rendered >= limit { break }
                 let idx_i = files.find_item_index(tab.visible.clone(), it.path.clone())
                 if idx_i < 0 { continue }
                 let idx = idx_i.to_u64()
-                if mut_count > 2000 { break }
                 mut_count += 1
+                rendered += 1
                 let selected = files.selection_is_selected(tab.selection.clone(), idx)
                 if interactive {
                     let allow_drag = tab.sort.group == .None
@@ -1355,14 +1386,22 @@ fn draw_details(mut v: ui.View<Msg>, s: UiState, t: ui.Theme, tab: files.TabStat
                 }
             }
         }
+        if rendered < tab.visible.len() {
+            v.row("load_more_row", ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 8.0, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(6.0, 6.0) }) { mut v =>
+                v.text("load_more_info", "Showing ${rendered} of ${tab.visible.len()} items", v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5 } }))
+                if interactive {
+                    bar_button(mut v, "load_more", "Load more", t, false, false, ui.Sizing.hug(), Msg.LoadMore)
+                }
+            }
+        }
     }
 }
 
 fn draw_cards(mut v: ui.View<Msg>, s: UiState, t: ui.Theme, tab: files.TabState) {
+    let card_limit = if tab.visible.len() < s.list_limit { tab.visible.len() } else { s.list_limit }
     v.scroll("cards_scroll", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(10.0) }) { mut v =>
         v.grid("cards_grid", ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 8.0 }, [ui.GridTrack.fr(1.0), ui.GridTrack.fr(1.0), ui.GridTrack.fr(1.0), ui.GridTrack.fr(1.0)]) { mut v =>
-            for i in 0..tab.visible.len() {
-                if i > 500 { break }
+            for i in 0..card_limit {
                 let it = tab.visible[i].clone()
                 let selected = files.selection_is_selected(tab.selection.clone(), i)
                 let card_st = v.style(ui.Style {
@@ -1388,6 +1427,12 @@ fn draw_cards(mut v: ui.View<Msg>, s: UiState, t: ui.Theme, tab: files.TabState)
                     let sub = if it.is_folder() { it.type_label() } else { files.short_size(it.size, s.settings.size_unit_format) }
                     v.text("sub", sub, v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.0 } }))
                 }
+            }
+        }
+        if card_limit < tab.visible.len() {
+            v.row("cards_more", ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 8.0, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(4.0, 6.0) }) { mut v =>
+                v.text("cards_more_info", "Showing ${card_limit} of ${tab.visible.len()} items", v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5 } }))
+                bar_button(mut v, "cards_load_more", "Load more", t, false, false, ui.Sizing.hug(), Msg.LoadMore)
             }
         }
     }
@@ -1827,6 +1872,24 @@ fn draw_settings_dialog_body(mut v: ui.View<Msg>, s: UiState, t: ui.Theme) {
             v.row("setrow", ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 8.0, align: .Center, justify: .SpaceBetween }) { mut v =>
                 v.text("lbl", row.0.clone(), v.style(ui.Style { color: .Some(t.text), font: ui.Font { size_pt: 10.5 } }))
                 bar_button(mut v, "val", row.1.clone(), t, false, false, ui.Sizing.fixed(140.0), Msg.Action(row.2.clone()))
+            }
+        }
+        if s.settings_page == 2 {
+            v.text("alias_title", "Folder aliases", v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5, face: ui.FACE_MEDIUM } }))
+            if set.folder_aliases.len() == 0 {
+                v.text("alias_empty", "No folder aliases", v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5 } }))
+            }
+            for i in 0..set.folder_aliases.len() {
+                let al = set.folder_aliases[i].clone()
+                v.row_ix(i, ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 8.0, align: .Center }) { mut v =>
+                    v.text("alias_name", al.name.clone(), v.style(ui.Style { color: .Some(t.text), font: ui.Font { size_pt: 10.0 } }))
+                    v.text("alias_path", al.path.clone(), v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.0 } }))
+                    v.spacer("sp", .Fill, .Hug)
+                    bar_button(mut v, "alias_del", "Remove", t, false, false, ui.Sizing.hug(), Msg.RemoveFolderAlias(i))
+                }
+            }
+            v.row("alias_actions", ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 6.0, align: .Center }) { mut v =>
+                bar_button(mut v, "alias_add", "Add alias", t, false, false, ui.Sizing.hug(), Msg.Action("AddFolderAlias".clone()))
             }
         }
         if s.settings_page == 4 {

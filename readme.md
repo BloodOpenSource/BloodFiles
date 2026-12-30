@@ -66,6 +66,9 @@ release script) opens a 1280x800 desktop window with:
   Paste, Rename, Delete, Compress, Extract, Copy path, Create shortcut, Pin to
   sidebar, Add stream, Properties, Windows menu, image actions). In ungrouped Details/List views, rows
   can be dragged onto folder rows to move the selected items into that folder.
+  Details/List/Cards/Grid render the first 400 items with a `Showing X of Y`
+  footer and **Load more** button that raises the limit by 400 (incremental
+  loading rather than full row virtualization).
   Renaming a single item in Details/List uses an inline name field (Enter or
   blur commits, Escape cancels, validation errors stay in the field); cards/
   grid and multi-selection fall back to the rename dialog.
@@ -85,11 +88,14 @@ release script) opens a 1280x800 desktop window with:
   resolution, compress, extract, bulk rename, shortcut, folder alias, key
   binding, Git clone/branch, properties, alternate data streams, permission
   entry/owner dialogs, image crop/resize dialogs, paginated settings
-  (Appearance, Layout, Folders, Actions, About) with working toggles
-  for theme, date format, size units, layout/sort/group, panes, toolbar/status
-  bar, hidden/protected/extensions, delete/conflict policies, archive format
-  and compression, search/thumbnail/smooth-scroll options, Home widgets and
-  per-column visibility, preview popup, error and command palette.
+  (Appearance, Layout, Folders, Actions, About) with working toggles for theme,
+  date format, size units, layout/sort/group, panes, toolbar/status bar,
+  hidden/protected/extensions, delete/conflict policies, archive format and
+  compression, search/thumbnail/smooth-scroll options, Home widgets and
+  per-column visibility; the Folders page lists folder aliases with Remove
+  buttons plus an Add alias button/`AddFolderAlias` action (name + path saved
+  to settings and reflected in the sidebar/Quick Access); preview popup, error
+  and command palette.
 - **Status center** — operation history popup with running/completed/failed
   states, plus toast messages.
 - **Keyboard shortcuts** — Ctrl+C/X/V, F2, Delete, F5, Ctrl+A, Ctrl+Shift+N,
@@ -264,9 +270,10 @@ Known approximations and unsupported features:
 - **Drag and drop** is internal only: rows in ungrouped Details/List views can
   be dragged onto a folder row to move items into it. Dragging to sidebar
   entries/tabs, drag between windows and OS file drag-and-drop (from Explorer
-  into BloodFiles or out to other apps) are not implemented. **Virtualized
-  huge-folder lists** (large folders are capped in the UI view for
-  responsiveness) are not implemented.
+  into BloodFiles or out to other apps) are not implemented. **Huge-folder
+  views** use incremental `Load more` paging (400 items per step) instead of
+  true row virtualization, so very large folders still build rows for the
+  currently loaded slice.
 - **Native Windows shell context menu**: the `Windows menu` context action
   (`ShowShellContextMenu`) and `shell-menu <path>` invoke the real Windows
   shell context menu (standard verbs such as Open, Open with, Cut/Copy/Paste,

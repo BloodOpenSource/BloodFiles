@@ -215,6 +215,7 @@ pub fn all_actions() -> Vec<ActionDef> {
     out.push(a("ArrangePanesHorizontally", "Arrange panes horizontally", .DualPane, "", "pane"))
     out.push(a("ArrangePanesVertically", "Arrange panes vertically", .DualPane, "", "pane"))
     out.push(a("GoToFolderAlias", "Go to folder alias", .Navigation, "", "folder"))
+    out.push(a("AddFolderAlias", "Add folder alias", .Navigation, "", "folder"))
 
     // Edit / undo / settings
     out.push(a("Undo", "Undo", .Edit, "Ctrl+Z", "undo"))

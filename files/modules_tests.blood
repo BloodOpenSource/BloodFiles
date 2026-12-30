@@ -1145,6 +1145,41 @@ test "settings toggle actions cycle and persist values" {
     }
 }
 
+test "folder alias action adds and replaces aliases" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, WinFs, WinShell } {
+        let app = new_app_state()
+        let settings = Settings.new()
+        let tags = TagStore {}
+        let msg = dispatch_action(mut app, mut settings, mut tags, "AddFolderAlias".clone())
+        assert msg == "Add folder alias"
+        assert app.dialog.kind == .FolderAlias
+        app.dialog.input = "Projects".clone()
+        app.dialog.input2 = "D:\\Projects".clone()
+        let msg2 = confirm_dialog(mut app, mut settings, mut tags)
+        assert msg2 == "Saved alias"
+        assert app.dialog.kind == .None
+        let found = false
+        for al in settings.folder_aliases {
+            if al.name == "Projects" && al.path == "D:\\Projects" { found = true }
+        }
+        assert found
+        let msg3 = dispatch_action(mut app, mut settings, mut tags, "AddFolderAlias".clone())
+        assert msg3 == "Add folder alias"
+        app.dialog.input = "Projects".clone()
+        app.dialog.input2 = "D:\\NewProjects".clone()
+        let msg4 = confirm_dialog(mut app, mut settings, mut tags)
+        assert msg4 == "Saved alias"
+        let matches = 0u64
+        for al in settings.folder_aliases {
+            if al.name == "Projects" {
+                matches += 1
+                assert al.path == "D:\\NewProjects"
+            }
+        }
+        assert matches == 1
+    }
+}
+
 test "column visibility toggle actions update settings" {
     provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, WinFs, WinShell } {
         let app = new_app_state()
