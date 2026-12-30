@@ -69,16 +69,16 @@ release script) opens a 1280x800 desktop window with:
   Details/List/Cards/Grid render the first 400 items with a `Showing X of Y`
   footer and **Load more** button that raises the limit by 400 (incremental
   loading rather than full row virtualization).
-  Renaming a single item in Details/List uses an inline name field (Enter or
-  blur commits, Escape cancels, validation errors stay in the field); cards/
-  grid and multi-selection fall back to the rename dialog.
+  Renaming a single item in Details/List/Cards/Grid uses an inline name field
+  (Enter or blur commits, Escape cancels, validation errors stay in the field);
+  multi-selection falls back to the rename dialog.
 - **Info/preview pane** — text/code/markdown/HTML source previews with line
   limits, PDF text extraction, DOCX/XLSX/PPTX/ODF/RTF text previews, media
   metadata (WAV/MP3/FLAC/MP4 duration, resolution, tags), image previews
   decoded to RGBA and uploaded to the window, archive listings, metadata and
   properties sections. Image previews expose Rotate/Flip/Set wallpaper and
   zoom controls (Fit, +/-); media previews expose Play, Pause/Resume, Stop,
-  ±10s seek and elapsed/total time via Windows MCI.
+  ±10s seek, a drag/keyboard position slider and elapsed/total time via Windows MCI.
 - **Dual pane** — vertical or horizontal split with an independent secondary tab.
 - **Shelf pane** — temporary collection of paths (Add to shelf from the context
   menu/palette; select rows, Copy/Cut/Remove/Clear, paste into the active
@@ -238,10 +238,10 @@ Known approximations and unsupported features:
 
 - **PDF previews** extract text only; there is no page rasterizer/WebView
   rendering, so scanned/image-only PDFs show no text. **Media previews** show
-  parsed metadata and expose MCI Play, Pause/Resume, Stop and ±10s seek;
-  playback format support depends on installed Windows MCI codecs, and there
-  is no drag seek bar, volume control, playlist UI or FLAC playback fallback
-  (FLAC still opens in the system player). Legacy binary Office formats (`.doc`/`.xls`/`.ppt`) are not parsed.
+  parsed metadata and expose MCI Play, Pause/Resume, Stop, ±10s seek and a
+  drag/keyboard position slider; playback format support depends on installed
+  Windows MCI codecs, and there is no volume control, playlist UI or FLAC
+  playback fallback (FLAC still opens in the system player). Legacy binary Office formats (`.doc`/`.xls`/`.ppt`) are not parsed.
   OOXML/ODF extraction is text-only (no layout, images, charts or formatting).
 - **Image editing** supports PNG and BMP output; JPEG/GIF/WebP/TIFF/QOI/TGA
   inputs are decoded and edited, but actions save a sibling PNG copy instead of
@@ -272,7 +272,7 @@ Known approximations and unsupported features:
   toolbar/status bar, shelf pane and column visibility) are implemented in the
   shared command dispatcher and surfaced in the settings dialog pages; they
   are also listed in the action registry for command-palette search. The shelf
-  pane, security ACL editor, inline list rename and crop/resize image dialogs
+  pane, security ACL editor, inline rename and crop/resize image dialogs
   are rendered and interactive in the desktop UI.
 - **Drag and drop** is internal only: rows in ungrouped Details/List views can
   be dragged onto a folder row to move items into it. Dragging to sidebar

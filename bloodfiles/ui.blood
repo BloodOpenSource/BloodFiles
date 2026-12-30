@@ -76,6 +76,7 @@ pub enum Msg {
     MediaPause
     MediaResume
     MediaSeek(i64)
+    MediaSeekTo(u64)
     LoadMore
     RemoveFolderAlias(u64)
 }
@@ -370,7 +371,6 @@ fn set_tab_selection(mut s: UiState, sel: files.Selection) -> () {
 fn inline_rename_target(s: UiState) -> Option<(u64, str)> {
     let tab = active_tab_of(s.clone())
     if tab.is_home || tab.error.len() > 0 || tab.loading || tab.is_recycle_bin { return .None }
-    if tab.layout == .Cards || tab.layout == .Grid { return .None }
     if files.selection_count(tab.selection.clone()) != 1 { return .None }
     let idx = tab.selection.focused
     if idx < 0 && tab.selection.indices.len() > 0 { idx = tab.selection.indices[0].to_i64() }
@@ -396,9 +396,18 @@ fn begin_inline_rename(mut s: UiState) -> bool {
 
 fn rename_field_key(s: UiState, idx: u64) -> ui.Id {
     let base = ui.key("root").child("main").child("content")
+    let tab = active_tab_of(s.clone())
+    let cards = tab.layout == .Cards || tab.layout == .Grid
     if s.app.dual_pane {
         let panes = if s.app.pane_arrangement == .Horizontal { "panes_h" } else { "panes_v" }
-        return base.child(panes).child("pane_a").child("files_scroll").index(idx).child("rename_field")
+        let pane = base.child(panes).child("pane_a")
+        if cards {
+            return pane.child("cards_scroll").child("cards_grid").index(idx).child("rename_field")
+        }
+        return pane.child("files_scroll").index(idx).child("rename_field")
+    }
+    if cards {
+        return base.child("cards_scroll").child("cards_grid").index(idx).child("rename_field")
     }
     base.child("files_scroll").index(idx).child("rename_field")
 }
@@ -740,6 +749,19 @@ pub fn on_ui_core(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.
                 if files.media_seek(mut_ms) == files.FS_STATUS_SUCCESS {
                     s.media_position_ms = mut_ms
                     s.app.toast = "Seek to ${format_media_time(mut_ms)}".clone()
+                } else {
+                    s.app.toast = "Could not seek".clone()
+                }
+            }
+        },
+        Msg.MediaSeekTo(ms) => {
+            if !s.media_playing {
+                s.app.toast = "Nothing is playing".clone()
+            } else {
+                let mut_ms = ms
+                if s.media_length_ms > 0 && mut_ms > s.media_length_ms { mut_ms = s.media_length_ms }
+                if files.media_seek(mut_ms) == files.FS_STATUS_SUCCESS {
+                    s.media_position_ms = mut_ms
                 } else {
                     s.app.toast = "Could not seek".clone()
                 }
@@ -1484,6 +1506,8 @@ fn draw_cards(mut v: ui.View<Msg>, s: UiState, t: ui.Theme, tab: files.TabState)
             for i in 0..card_limit {
                 let it = tab.visible[i].clone()
                 let selected = files.selection_is_selected(tab.selection.clone(), i)
+                let renaming = s.rename_index == i.to_i64()
+                let card_h = if renaming { 88.0 } else { 78.0 }
                 let card_st = v.style(ui.Style {
                     bg: .Some(if selected { accent_tint() } else { t.surface })
                     hover_bg: .Some(ui.Color.from_rgb(0x808080u32, 0.14))
@@ -1492,9 +1516,11 @@ fn draw_cards(mut v: ui.View<Msg>, s: UiState, t: ui.Theme, tab: files.TabState)
                     radius: 7.0
                     pad: ui.Insets.all(8.0)
                 })
-                v.col_ix(i, ui.Box { w: .Fill, h: ui.Sizing.fixed(78.0), gap: 4.0, align: .Center, justify: .Center, style: card_st }) { mut v =>
-                    v.on_click(Msg.SelectItem(i))
-                    v.on_right_click(Msg.ContextMenu(i))
+                v.col_ix(i, ui.Box { w: .Fill, h: ui.Sizing.fixed(card_h), gap: 4.0, align: .Center, justify: .Center, style: card_st }) { mut v =>
+                    if !renaming {
+                        v.on_click(Msg.SelectItem(i))
+                        v.on_right_click(Msg.ContextMenu(i))
+                    }
                     let icon_id = icon_for(s.clone(), it.clone())
                     if !icon_id.is_none() {
                         v.image("icon", ui.Size { w: 24.0, h: 24.0 }, icon_id)
@@ -1502,8 +1528,20 @@ fn draw_cards(mut v: ui.View<Msg>, s: UiState, t: ui.Theme, tab: files.TabState)
                         let dot = v.style(ui.Style { bg: .Some(kind_color(it.clone())), radius: 6.0 })
                         v.rect("dot", ui.Box { w: ui.Sizing.fixed(22.0), h: ui.Sizing.fixed(22.0), style: dot })
                     }
-                    let name = it.display_name(s.settings.show_file_extensions)
-                    v.text("nm", name.clone(), v.style(ui.Style { color: .Some(t.text), font: ui.Font { size_pt: 10.0 }, text_align: .Some(.Center) }))
+                    if renaming {
+                        v.field("rename_field", "Name", s.rename_text.clone(), ui.FieldSpec { w: ui.Sizing.fixed(140.0), h: ui.Sizing.fixed(22.0) }, |move text| { Msg.RenameEdited(text) })
+                        v.on_input(|move ev| {
+                            match ev.kind {
+                                .Key { key: .Enter, .. } => .Send(Msg.RenameCommit),
+                                .Key { key: .Escape, .. } => .Send(Msg.RenameCancel),
+                                .Blur => .Send(Msg.RenameCommit),
+                                _ => .Pass,
+                            }
+                        })
+                    } else {
+                        let name = it.display_name(s.settings.show_file_extensions)
+                        v.text("nm", name.clone(), v.style(ui.Style { color: .Some(t.text), font: ui.Font { size_pt: 10.0 }, text_align: .Some(.Center) }))
+                    }
                     let sub = if it.is_folder() { it.type_label() } else { files.short_size(it.size, s.settings.size_unit_format) }
                     v.text("sub", sub, v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.0 } }))
                 }
@@ -1564,6 +1602,10 @@ fn draw_preview_pane(mut v: ui.View<Msg>, s: UiState, t: ui.Theme) {
             v.row("media_seek_row", ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 4.0, align: .Center }) { mut v =>
                 bar_button(mut v, "seek_back", "-10s", t, false, false, ui.Sizing.hug(), Msg.MediaSeek(-10000))
                 bar_button(mut v, "seek_fwd", "+10s", t, false, false, ui.Sizing.hug(), Msg.MediaSeek(10000))
+                let length = if s.media_length_ms > 0 { s.media_length_ms } else { 1u64 }
+                let pos = if s.media_position_ms > s.media_length_ms { s.media_length_ms } else { s.media_position_ms }
+                let seek_spec = ui.kit.SliderSpec { min: 0.0, max: length.to_f32(), step: 1000.0, width: 200.0, disabled: !s.media_playing || s.media_length_ms == 0 }
+                ui.kit.slider(mut v, "seek_slider", "Playback position", pos.to_f32(), seek_spec, if s.theme_dark { .Dark } else { .Light }, |ms| { Msg.MediaSeekTo(if ms < 0.0 { 0u64 } else { ms.to_u64() }) })
                 v.text("media_time", "${format_media_time(s.media_position_ms)} / ${format_media_time(s.media_length_ms)}", v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5 } }))
             }
         }

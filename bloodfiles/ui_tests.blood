@@ -628,9 +628,33 @@ test "ui inline rename validates, cancels and falls back for multi-selection" {
         st.app.tabs[files.state_active_index(st.app.clone())].layout = .Cards
         let cmds = on_ui_core(mut st, Msg.SelectItem(idx_a), move cmds)
         let cmds = on_ui_core(mut st, Msg.Action("Rename".clone()), move cmds)
-        assert st.app.dialog.kind == .Rename
+        assert st.rename_index == idx_a.to_i64()
+        assert st.rename_text == "a.txt"
+        let w = ui.Scene.open<Msg>(64u64, 1280.0, 800.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let text = ui.OutlineText {}
+        let _ = w.step_with(st.clone(), mut sh, text, |s, mut v| { draw_ui(s, mut v) })
+        let card_field = ui.key("root").child("main").child("content").child("cards_scroll").child("cards_grid").index(idx_a).child("rename_field")
+        assert w.slab.shown.find(card_field) is .Some(_)
+        let cmds = on_ui_core(mut st, Msg.RenameEdited("cards.txt".clone()), move cmds)
+        let cmds = on_ui_core(mut st, Msg.RenameCommit, move cmds)
         assert st.rename_index < 0
-        let cmds = on_ui_core(mut st, Msg.DialogCancel, move cmds)
+        assert files.exists_safe("work\\cards.txt".clone())
+        st.app.tabs[files.state_active_index(st.app.clone())].layout = .Grid
+        let idx_cards = item_index(st.clone(), "cards.txt")
+        let cmds = on_ui_core(mut st, Msg.SelectItem(idx_cards), move cmds)
+        let cmds = on_ui_core(mut st, Msg.Action("Rename".clone()), move cmds)
+        assert st.rename_index == idx_cards.to_i64()
+        let w2 = ui.Scene.open<Msg>(64u64, 1280.0, 800.0)
+        w2.prefer(.Instant)
+        let sh2 = ui.FakeShell {}
+        let text2 = ui.OutlineText {}
+        let _ = w2.step_with(st.clone(), mut sh2, text2, |s, mut v| { draw_ui(s, mut v) })
+        let grid_field = ui.key("root").child("main").child("content").child("cards_scroll").child("cards_grid").index(idx_cards).child("rename_field")
+        assert w2.slab.shown.find(grid_field) is .Some(_)
+        let cmds = on_ui_core(mut st, Msg.RenameCancel, move cmds)
+        assert st.rename_index < 0
         let _ = cmds
     }
 }
@@ -653,6 +677,7 @@ test "ui media preview play and stop buttons" {
         assert w.slab.shown.find(media_path.child("stop_btn")) is .Some(_)
         assert w.slab.shown.find(pv_box.child("media_seek_row").child("seek_back")) is .Some(_)
         assert w.slab.shown.find(pv_box.child("media_seek_row").child("seek_fwd")) is .Some(_)
+        assert w.slab.shown.find(pv_box.child("media_seek_row").child("seek_slider")) is .Some(_)
         assert w.slab.shown.find(pv_box.child("media_seek_row").child("media_time")) is .Some(_)
         let cmds = ui.Cmds.new<Msg>()
         let cmds = on_ui_core(mut st, Msg.MediaStop, move cmds)
@@ -662,6 +687,8 @@ test "ui media preview play and stop buttons" {
         assert st.app.toast == "Nothing is playing"
         let cmds = on_ui_core(mut st, Msg.MediaSeek(10000), move cmds)
         assert st.app.toast == "Nothing is playing"
+        let cmds = on_ui_core(mut st, Msg.MediaSeekTo(5000u64), move cmds)
+        assert st.app.toast == "Nothing is playing"
         let cmds = on_ui_core(mut st, Msg.MediaPlay("work\\missing.wav".clone()), move cmds)
         assert !st.media_playing
         assert st.app.toast == "Could not play media"
@@ -669,6 +696,8 @@ test "ui media preview play and stop buttons" {
         st.media_path = "work\\tone.wav".clone()
         st.media_position_ms = 5000
         st.media_length_ms = 15000
+        let cmds = on_ui_core(mut st, Msg.MediaSeekTo(5000u64), move cmds)
+        assert st.media_position_ms == 5000
         let cmds = on_ui_core(mut st, Msg.WatchTick, move cmds)
         assert !st.media_playing
         assert !st.media_paused
