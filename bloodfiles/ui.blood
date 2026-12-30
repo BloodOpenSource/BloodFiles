@@ -66,6 +66,9 @@ pub enum Msg {
     ShelfCut(u64)
     ShelfRemove(u64)
     ShelfClear
+    RenameEdited(str)
+    RenameCommit
+    RenameCancel
 }
 
 pub struct IconCacheEntry {
@@ -102,6 +105,8 @@ pub struct UiState {
     pub watch_scheduled: bool = false
     pub path_edit: bool = false
     pub path_text: str = ""
+    pub rename_index: i64 = -1
+    pub rename_text: str = ""
     pub preview_zoom: f32 = 1.0
     pub settings_page: u64 = 0
     pub window_title: str = ""
@@ -346,6 +351,81 @@ fn set_tab_selection(mut s: UiState, sel: files.Selection) -> () {
     }
 }
 
+fn inline_rename_target(s: UiState) -> Option<(u64, str)> {
+    let tab = active_tab_of(s.clone())
+    if tab.is_home || tab.error.len() > 0 || tab.loading || tab.is_recycle_bin { return .None }
+    if tab.layout == .Cards || tab.layout == .Grid { return .None }
+    if files.selection_count(tab.selection.clone()) != 1 { return .None }
+    let idx = tab.selection.focused
+    if idx < 0 && tab.selection.indices.len() > 0 { idx = tab.selection.indices[0].to_i64() }
+    if idx < 0 || idx.to_u64() >= tab.visible.len() { return .None }
+    let item = tab.visible[idx.to_u64()].clone()
+    if item.kind == .Drive || item.kind == .Network || item.kind == .RecycleBin || item.kind == .Library || item.kind == .Alias {
+        return .None
+    }
+    .Some((idx.to_u64(), item.name.clone()))
+}
+
+fn begin_inline_rename(mut s: UiState) -> bool {
+    match inline_rename_target(s.clone()) {
+        .Some(t) => {
+            s.rename_index = t.0.to_i64()
+            s.rename_text = t.1.clone()
+            s.context_index = -1
+            true
+        },
+        .None => false,
+    }
+}
+
+fn rename_field_key(s: UiState, idx: u64) -> ui.Id {
+    let base = ui.key("root").child("main").child("content")
+    if s.app.dual_pane {
+        let panes = if s.app.pane_arrangement == .Horizontal { "panes_h" } else { "panes_v" }
+        return base.child(panes).child("pane_a").child("files_scroll").index(idx).child("rename_field")
+    }
+    base.child("files_scroll").index(idx).child("rename_field")
+}
+
+fn cancel_inline_rename(mut s: UiState) -> () {
+    s.rename_index = -1
+    s.rename_text = "".clone()
+}
+
+fn commit_inline_rename(mut s: UiState) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, files.WinFs, files.WinShell } {
+    if s.rename_index < 0 { return }
+    let idx = s.rename_index.to_u64()
+    let tab = active_tab_of(s.clone())
+    if idx >= tab.visible.len() {
+        cancel_inline_rename(mut s)
+        return
+    }
+    let item = tab.visible[idx].clone()
+    let new_name = s.rename_text.clone()
+    if new_name == item.name {
+        cancel_inline_rename(mut s)
+        return
+    }
+    match files.validate_name(new_name.clone()) {
+        .Some(err) => {
+            s.app.toast = err.clone()
+            return
+        },
+        .None => {},
+    }
+    let r = files.state_rename(mut s.app, item.path.clone(), new_name.clone())
+    if r.status != files.FS_STATUS_SUCCESS {
+        s.app.toast = if r.error.len() > 0 { r.error.clone() } else { "Rename failed".clone() }
+        return
+    }
+    cancel_inline_rename(mut s)
+    s.app.toast = "Renamed to ${files.file_name(r.path.clone())}".clone()
+    files.state_refresh(mut s.app, s.settings.clone(), s.tags.clone())
+    refresh_home(mut s)
+    refresh_preview_data(mut s)
+    persist_ui_state(s.clone())
+}
+
 fn open_path_from_ui(mut s: UiState, path: str, record: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, files.WinFs, files.WinShell } {
     files.state_navigate(mut s.app, path.clone(), record, s.settings.clone(), s.tags.clone())
     if !files.is_special_path(path.clone()) { files.remember_path(mut s.settings, path) }
@@ -540,7 +620,11 @@ pub fn on_ui_core(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.
             persist_ui_state(s.clone())
         },
         Msg.Action(code) => { s.context_index = -1;
-            if code == "EditPath" {
+            if code == "Rename" && begin_inline_rename(mut s) {
+                let key = rename_field_key(s.clone(), s.rename_index.to_u64())
+                cmds.focus(key)
+                s.app.toast = "".clone()
+            } else if code == "EditPath" {
                 s.path_edit = true
                 s.path_text = active_tab_of(s.clone()).path.clone()
                 s.app.toast = "".clone()
@@ -570,8 +654,17 @@ pub fn on_ui_core(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.
             persist_ui_state(s.clone())
         },
         Msg.DialogCancel => { s.context_index = -1;
-            files.cancel_dialog(mut s.app)
+            if s.rename_index >= 0 && s.app.dialog.kind == .None {
+                cancel_inline_rename(mut s)
+            } else {
+                files.cancel_dialog(mut s.app)
+            }
         },
+        Msg.RenameEdited(text) => {
+            if s.rename_index >= 0 { s.rename_text = text }
+        },
+        Msg.RenameCommit => { commit_inline_rename(mut s) },
+        Msg.RenameCancel => { cancel_inline_rename(mut s) },
         Msg.PaletteQuery(text) => { s.palette_query = text },
         Msg.PalettePick(code) => { s.context_index = -1;
             s.app.palette_open = false
@@ -635,7 +728,9 @@ pub fn on_ui_core(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.
             }
         },
         Msg.OpenSelected => {
-            if s.path_edit {
+            if s.rename_index >= 0 {
+                commit_inline_rename(mut s)
+            } else if s.path_edit {
                 submit_path_edit(mut s)
             } else if s.app.dialog.kind == .None && !s.app.palette_open {
                 let tab = active_tab_of(s.clone())
@@ -1135,21 +1230,24 @@ fn draw_item_row(mut v: ui.View<Msg>, s: UiState, t: ui.Theme, idx: u64, item: f
         font: ui.Font { size_pt: 9.0 }
     })
     let h = if details { 28.0 } else { 26.0 }
+    let renaming = s.rename_index == idx.to_i64()
     v.row_ix(idx, ui.Box { w: .Fill, h: ui.Sizing.fixed(h), gap: 8.0, align: .Center, style: row_st }) { mut v =>
-        v.on_click(Msg.SelectItem(idx))
-        if allow_drag {
-            v.on_drag(|ev| {
-                let raw = (ev.y - ev.start_y) / 28.0
-                let steps = if raw > 0.0 { (raw + 0.5).to_i64() } else { (raw - 0.5).to_i64() }
-                let target = idx.to_i64() + steps
-                if ev.kind == ui.DragKind.End && target >= 0 && target != idx.to_i64() {
-                    .Some(Msg.DropOnItem(idx, target.to_u64()))
-                } else {
-                    .None
-                }
-            })
+        if !renaming {
+            v.on_click(Msg.SelectItem(idx))
+            if allow_drag {
+                v.on_drag(|ev| {
+                    let raw = (ev.y - ev.start_y) / 28.0
+                    let steps = if raw > 0.0 { (raw + 0.5).to_i64() } else { (raw - 0.5).to_i64() }
+                    let target = idx.to_i64() + steps
+                    if ev.kind == ui.DragKind.End && target >= 0 && target != idx.to_i64() {
+                        .Some(Msg.DropOnItem(idx, target.to_u64()))
+                    } else {
+                        .None
+                    }
+                })
+            }
+            v.on_right_click(Msg.ContextMenu(idx))
         }
-        v.on_right_click(Msg.ContextMenu(idx))
         v.button_box("chk", if selected { "x" } else { "" }, ui.Sizing.fixed(16.0), ui.Sizing.fixed(16.0), chk_st, Msg.ToggleItem(idx))
         let icon_id = icon_for(s.clone(), item.clone())
         if !icon_id.is_none() {
@@ -1158,8 +1256,20 @@ fn draw_item_row(mut v: ui.View<Msg>, s: UiState, t: ui.Theme, idx: u64, item: f
             let dot = v.style(ui.Style { bg: .Some(kind_color(item.clone())), radius: 4.0 })
             v.rect("dot", ui.Box { w: ui.Sizing.fixed(10.0), h: ui.Sizing.fixed(10.0), style: dot })
         }
-        let name = item.display_name(s.settings.show_file_extensions)
-        v.text("name", name.clone(), txt)
+        if renaming {
+            v.field("rename_field", "Name", s.rename_text.clone(), ui.FieldSpec { w: ui.Sizing.fixed(220.0), h: ui.Sizing.fixed(24.0) }, |move text| { Msg.RenameEdited(text) })
+            v.on_input(|move ev| {
+                match ev.kind {
+                    .Key { key: .Enter, .. } => .Send(Msg.RenameCommit),
+                    .Key { key: .Escape, .. } => .Send(Msg.RenameCancel),
+                    .Blur => .Send(Msg.RenameCommit),
+                    _ => .Pass,
+                }
+            })
+        } else {
+            let name = item.display_name(s.settings.show_file_extensions)
+            v.text("name", name.clone(), txt)
+        }
         v.spacer("sp", .Fill, .Hug)
         if details {
             for i in 0..cols.len() {

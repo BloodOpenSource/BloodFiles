@@ -62,6 +62,9 @@ release script) opens a single 1280x800 window with:
   Delete, Compress, Extract, Copy path, Create shortcut, Pin to sidebar, Add
   stream, Properties, image actions). In ungrouped Details/List views, rows
   can be dragged onto folder rows to move the selected items into that folder.
+  Renaming a single item in Details/List uses an inline name field (Enter or
+  blur commits, Escape cancels, validation errors stay in the field); cards/
+  grid and multi-selection fall back to the rename dialog.
 - **Info/preview pane** — text/code/markdown/HTML source previews with line
   limits, PDF text extraction, DOCX/XLSX/PPTX/ODF/RTF text previews, media
   metadata (WAV/MP3/FLAC/MP4 duration, resolution, tags), image previews
@@ -247,15 +250,15 @@ Known approximations and unsupported features:
   toolbar/status bar, shelf pane and column visibility) are implemented in the
   shared command dispatcher and surfaced in the settings dialog pages; they
   are also listed in the action registry for command-palette search. The shelf
-  pane, security ACL editor and crop/resize image dialogs are rendered and
-  interactive in the desktop UI.
+  pane, security ACL editor, inline list rename and crop/resize image dialogs
+  are rendered and interactive in the desktop UI.
 - **Drag and drop** is internal only: rows in ungrouped Details/List views can
   be dragged onto a folder row to move items into it. Dragging to sidebar
   entries/tabs, drag between windows and OS file drag-and-drop (from Explorer
-  into BloodFiles or out to other apps) are not implemented. **Inline rename
-  in the list**, **virtualized huge-folder lists** (large folders are capped in
-  the UI view for responsiveness) and **native Windows shell context menus**
-  are not implemented; the app uses its own right-click menu.
+  into BloodFiles or out to other apps) are not implemented. **Virtualized
+  huge-folder lists** (large folders are capped in the UI view for
+  responsiveness) and **native Windows shell context menus** are not
+  implemented; the app uses its own right-click menu.
 - **Tests** run against Blood's in-memory `MemFs` for the core/UI suites and a
   native link check for the C shims; Windows-specific behavior (drives, ACLs,
   signatures, Recycle Bin, icons, WSL, network, 7z via bsdtar, wallpaper) is
