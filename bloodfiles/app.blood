@@ -290,6 +290,7 @@ fn print_help() needs { std.sys.Stdio } {
     out_line("  security <path> [--json] | security owner|add|remove <path> ...")
     out_line("  signature <path> [--json]")
     out_line("  shell-menu <path> [--list] [--json]  Native Windows shell context menu")
+    out_line("  media play <path> [--wait] | media stop   Audio/video playback (MCI)")
     out_line("  ads list <path> | ads read|write|delete <path:stream> [text]")
     out_line("  shortcut <lnk> <target> [args] [desc] [workdir]")
     out_line("  open|explore|terminal|properties <path> | copy-path <path> [--quotes]")
@@ -1307,6 +1308,34 @@ fn cmd_security(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
     0
 }
 
+fn cmd_media(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell } {
+    let pos = positionals(args.clone(), [])
+    if pos.len() == 0 { err_line("media: usage: media play <path> [--wait] | media stop"); return 1 }
+    let sub = files.ascii_lower(pos[0].clone())
+    if sub == "stop" {
+        let rc = files.media_stop()
+        if rc != files.FS_STATUS_SUCCESS { err_line("media stop: failed"); return 1 }
+        out_line("playback stopped")
+        return 0
+    }
+    if sub == "play" {
+        if pos.len() < 2 { err_line("media play: missing path"); return 1 }
+        let path = pos[1].clone()
+        if has_flag(args.clone(), "--wait") {
+            let rc = files.media_play_wait(path.clone())
+            if rc != files.FS_STATUS_SUCCESS { err_line("media play: could not play ${path}"); return 1 }
+            out_line("playback finished")
+        } else {
+            let rc = files.media_play(path.clone())
+            if rc != files.FS_STATUS_SUCCESS { err_line("media play: could not play ${path}"); return 1 }
+            out_line("playback started")
+        }
+        return 0
+    }
+    err_line("media: unknown subcommand ${sub}")
+    1
+}
+
 fn cmd_shell_menu(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell } {
     let pos = positionals(args.clone(), [])
     if pos.len() == 0 { err_line("shell-menu: missing path"); return 1 }
@@ -1490,6 +1519,7 @@ fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env,
     if cmd == "security" { return cmd_security(rest) }
     if cmd == "signature" { return cmd_signature(rest) }
     if cmd == "shell-menu" || cmd == "context-menu" { return cmd_shell_menu(rest) }
+    if cmd == "media" { return cmd_media(rest) }
     if cmd == "ads" { return cmd_ads(rest) }
     if cmd == "shortcut" { return cmd_shortcut(rest) }
     if cmd == "open" || cmd == "explore" || cmd == "terminal" || cmd == "properties" || cmd == "copy-path" {

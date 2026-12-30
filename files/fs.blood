@@ -865,6 +865,21 @@ pub fn shell_context_menu_show(path: str) -> u32 needs { std.sys.Fs, WinFs, WinS
     rc.to_u32()
 }
 
+pub fn media_play(path: str) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let rc = WinShell.media_play(std.bytes.of_str(path))
+    if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
+}
+
+pub fn media_play_wait(path: str) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let rc = WinShell.media_play_wait(std.bytes.of_str(path))
+    if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
+}
+
+pub fn media_stop() -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let rc = WinShell.media_stop()
+    if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
+}
+
 pub fn open_properties_dialog(path: str) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
     let rc = WinShell.open_properties(std.bytes.of_str(path))
     if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }

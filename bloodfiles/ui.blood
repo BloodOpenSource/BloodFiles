@@ -69,6 +69,8 @@ pub enum Msg {
     RenameEdited(str)
     RenameCommit
     RenameCancel
+    MediaPlay(str)
+    MediaStop
 }
 
 pub struct IconCacheEntry {
@@ -107,6 +109,8 @@ pub struct UiState {
     pub path_text: str = ""
     pub rename_index: i64 = -1
     pub rename_text: str = ""
+    pub media_playing: bool = false
+    pub media_path: str = ""
     pub preview_zoom: f32 = 1.0
     pub settings_page: u64 = 0
     pub window_title: str = ""
@@ -665,6 +669,24 @@ pub fn on_ui_core(mut s: UiState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.
         },
         Msg.RenameCommit => { commit_inline_rename(mut s) },
         Msg.RenameCancel => { cancel_inline_rename(mut s) },
+        Msg.MediaPlay(path) => {
+            let rc = files.media_play(path.clone())
+            if rc == files.FS_STATUS_SUCCESS {
+                s.media_playing = true
+                s.media_path = path.clone()
+                s.app.toast = "Playing ${files.file_name(path)}".clone()
+            } else {
+                s.media_playing = false
+                s.media_path = "".clone()
+                s.app.toast = "Could not play media".clone()
+            }
+        },
+        Msg.MediaStop => {
+            let _ = files.media_stop()
+            s.media_playing = false
+            s.media_path = "".clone()
+            s.app.toast = "Stopped playback".clone()
+        },
         Msg.PaletteQuery(text) => { s.palette_query = text },
         Msg.PalettePick(code) => { s.context_index = -1;
             s.app.palette_open = false
@@ -1400,6 +1422,15 @@ fn draw_preview_pane(mut v: ui.View<Msg>, s: UiState, t: ui.Theme) {
     v.col("pv_box", ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 6.0 }) { mut v =>
         v.text("pv_title", if pv.title.len() > 0 { pv.title.clone() } else { "Preview".clone() }, v.style(ui.Style { color: .Some(t.text), font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM } }))
         v.text("pv_kind", files.preview_summary(pv.clone()), v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5 } }))
+        if pv.kind == .Media && pv.path.len() > 0 {
+            v.row("media_actions", ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 4.0, align: .Center }) { mut v =>
+                bar_button(mut v, "play_btn", "Play", t, true, false, ui.Sizing.hug(), Msg.MediaPlay(pv.path.clone()))
+                bar_button(mut v, "stop_btn", "Stop", t, false, false, ui.Sizing.hug(), Msg.MediaStop)
+                if s.media_playing && files.path_equals(s.media_path.clone(), pv.path.clone()) {
+                    v.text("playing", "Playing", v.style(ui.Style { color: .Some(t.muted), font: ui.Font { size_pt: 9.5 } }))
+                }
+            }
+        }
         if pv.kind == .Image && pv.path.len() > 0 {
             v.row("pv_actions", ui.Box { w: .Fill, h: ui.Sizing.hug(), gap: 4.0, align: .Center }) { mut v =>
                 bar_button(mut v, "rot_l", "Rot L", t, false, false, ui.Sizing.hug(), Msg.Action("RotateLeft".clone()))

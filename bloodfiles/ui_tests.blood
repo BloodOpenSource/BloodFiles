@@ -624,3 +624,28 @@ test "ui inline rename validates, cancels and falls back for multi-selection" {
         let _ = cmds
     }
 }
+
+test "ui media preview play and stop buttons" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, files.WinFs, files.WinShell } {
+        let st = test_state()
+        st.app.preview = files.PreviewData { kind: .Media, title: "tone.wav".clone(), path: "work\\tone.wav".clone() }
+        st.app.preview_open = true
+        st.app.info_pane_open = true
+        let w = ui.Scene.open<Msg>(64u64, 1280.0, 800.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let text = ui.OutlineText {}
+        let _ = w.step_with(st.clone(), mut sh, text, |s, mut v| { draw_ui(s, mut v) })
+        let media_path = ui.key("root").child("main").child("info_pane").child("info_scroll").child("pv_box").child("media_actions")
+        assert w.slab.shown.find(media_path.child("play_btn")) is .Some(_)
+        assert w.slab.shown.find(media_path.child("stop_btn")) is .Some(_)
+        let cmds = ui.Cmds.new<Msg>()
+        let cmds = on_ui_core(mut st, Msg.MediaStop, move cmds)
+        assert !st.media_playing
+        assert st.app.toast == "Stopped playback"
+        let cmds = on_ui_core(mut st, Msg.MediaPlay("work\\missing.wav".clone()), move cmds)
+        assert !st.media_playing
+        assert st.app.toast == "Could not play media"
+        let _ = cmds
+    }
+}

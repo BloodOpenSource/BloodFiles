@@ -766,6 +766,14 @@ test "shell context menu entries parse and action registers" {
     }
 }
 
+test "media playback wrappers handle missing files" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, WinFs, WinShell } {
+        assert media_stop() == FS_STATUS_SUCCESS
+        assert media_play("no-such-media-file.wav".clone()) != FS_STATUS_SUCCESS
+        assert media_play_wait("no-such-media-file.wav".clone()) != FS_STATUS_SUCCESS
+    }
+}
+
 test "pdf text extraction and preview" {
     let content = "BT /F1 12 Tf 72 720 Td (Hello PDF) Tj 0 -14 Td (Second line) Tj ET"
     let pdf = "%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n2 0 obj << /Length 999 >> stream\n${content}\nendstream endobj\n"

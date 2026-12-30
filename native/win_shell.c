@@ -13,6 +13,7 @@
 #include <winnetwk.h>
 #include <winioctl.h>
 #include <knownfolders.h>
+#include <mmsystem.h>
 #include <shlguid.h>
 
 // ---------------------------------------------------------------------------
@@ -222,6 +223,73 @@ static void bf_append_shell_menu_items(bf_buf *b, HMENU menu, int *first) {
         bf_buf_key_bool(b, "enabled", (mii.fState & MFS_DISABLED) == 0);
         bf_buf_append(b, "}");
     }
+}
+
+static int bf_has_ext(const wchar_t *path, const wchar_t *ext) {
+    size_t plen = wcslen(path);
+    size_t elen = wcslen(ext);
+    if (plen < elen) return 0;
+    return _wcsicmp(path + plen - elen, ext) == 0;
+}
+
+static int32_t bf_media_open_play(const wchar_t *wpath) {
+    mciSendStringW(L"close bfmedia", NULL, 0, NULL);
+    const wchar_t *type = NULL;
+    if (bf_has_ext(wpath, L".wav")) type = L"waveaudio";
+    else if (bf_has_ext(wpath, L".mp3") || bf_has_ext(wpath, L".mp4") || bf_has_ext(wpath, L".m4a")
+        || bf_has_ext(wpath, L".wma") || bf_has_ext(wpath, L".avi") || bf_has_ext(wpath, L".mov")
+        || bf_has_ext(wpath, L".mid") || bf_has_ext(wpath, L".midi")) type = L"mpegvideo";
+    wchar_t cmd[4096];
+    MCIERROR err = 0;
+    if (type) {
+        _snwprintf(cmd, 4096, L"open \"%ls\" type %ls alias bfmedia", wpath, type);
+        err = mciSendStringW(cmd, NULL, 0, NULL);
+    }
+    if (err != 0) {
+        _snwprintf(cmd, 4096, L"open \"%ls\" alias bfmedia", wpath);
+        err = mciSendStringW(cmd, NULL, 0, NULL);
+    }
+    if (err != 0) return 1;
+    err = mciSendStringW(L"play bfmedia", NULL, 0, NULL);
+    if (err != 0) {
+        mciSendStringW(L"close bfmedia", NULL, 0, NULL);
+        return 1;
+    }
+    return 0;
+}
+
+int32_t bloodfiles_media_play(const uint8_t *path, size_t plen) {
+    if (!path || plen == 0) return 1;
+    wchar_t *wpath = bf_utf8_to_wide(path, plen);
+    if (!wpath) return 1;
+    int32_t rc = bf_media_open_play(wpath);
+    free(wpath);
+    return rc;
+}
+
+int32_t bloodfiles_media_play_wait(const uint8_t *path, size_t plen) {
+    if (!path || plen == 0) return 1;
+    wchar_t *wpath = bf_utf8_to_wide(path, plen);
+    if (!wpath) return 1;
+    int32_t rc = bf_media_open_play(wpath);
+    free(wpath);
+    if (rc != 0) return 1;
+    wchar_t mode[64];
+    for (int i = 0; i < 24000; i++) {
+        mode[0] = 0;
+        if (mciSendStringW(L"status bfmedia mode", mode, 64, NULL) != 0) break;
+        if (_wcsicmp(mode, L"playing") != 0 && _wcsicmp(mode, L"paused") != 0) break;
+        Sleep(25);
+    }
+    mciSendStringW(L"stop bfmedia", NULL, 0, NULL);
+    mciSendStringW(L"close bfmedia", NULL, 0, NULL);
+    return 0;
+}
+
+int32_t bloodfiles_media_stop(void) {
+    mciSendStringW(L"stop bfmedia", NULL, 0, NULL);
+    mciSendStringW(L"close bfmedia", NULL, 0, NULL);
+    return 0;
 }
 
 int32_t bloodfiles_shell_context_menu_verbs(const uint8_t *path, size_t plen, uint8_t *out, size_t out_cap) {

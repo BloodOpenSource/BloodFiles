@@ -52,6 +52,9 @@ pub shareable extern service WinShell {
     fn set_wallpaper(path: [u8]) -> i32 = "bloodfiles_set_wallpaper"
     fn shell_context_menu_verbs(path: [u8], mut out: [u8]) -> i32 = "bloodfiles_shell_context_menu_verbs"
     fn shell_context_menu_show(path: [u8]) -> i32 = "bloodfiles_shell_context_menu_show"
+    fn media_play(path: [u8]) -> i32 = "bloodfiles_media_play"
+    fn media_play_wait(path: [u8]) -> i32 = "bloodfiles_media_play_wait"
+    fn media_stop() -> i32 = "bloodfiles_media_stop"
 }
 
 pub fn parse_string_array(json: str) -> Vec<str> {

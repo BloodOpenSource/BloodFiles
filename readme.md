@@ -70,7 +70,7 @@ release script) opens a single 1280x800 window with:
   metadata (WAV/MP3/FLAC/MP4 duration, resolution, tags), image previews
   decoded to RGBA and uploaded to the window, archive listings, metadata and
   properties sections. Image previews expose Rotate/Flip/Set wallpaper and
-  zoom controls (Fit, +/-).
+  zoom controls (Fit, +/-); media previews expose Play/Stop via Windows MCI.
 - **Dual pane** — vertical or horizontal split with an independent secondary tab.
 - **Shelf pane** — temporary collection of paths (Add to shelf from the context
   menu/palette; select rows, Copy/Cut/Remove/Clear, paste into the active
@@ -109,6 +109,7 @@ Run `bloodfiles help` for the full list. Highlights:
 | Archives | `compress`, `extract`, `archive list/create/extract` (ZIP, TAR, GZip, 7z via Windows bsdtar) |
 | Images | `image info`, `image rotate/flip/resize/crop/convert`, `image wallpaper`, `icon <path> [--size N] [--out png]` |
 | Inspection | `hash`, `props`, `preview`, `security info/owner/add/remove`, `signature`, `shell-menu <path> [--list] [--json]`, `ads`, `tags` |
+| Media | `media play <path> [--wait]`, `media stop` (Windows MCI playback) |
 | Navigation | `home`, `drives`, `recycle list/info/empty/restore`, `wsl`, `network` |
 | Shell | `open`, `explore`, `terminal`, `properties`, `copy-path`, `shortcut`, `drive format/eject` |
 | Git | `git status/info/branches/log/checkout/init/clone/fetch/pull/push` |
@@ -190,7 +191,9 @@ Implemented in Blood with Windows-native shims:
   (`.odt`/`.ods`/`.odp`) text extraction from ZIP+XML, and RTF text stripping.
 - Media metadata parsing for WAV (PCM/float, duration, channels, bitrate),
   MP3 (ID3v2 tags + MPEG frame header), FLAC (STREAMINFO + Vorbis comments)
-  and MP4/M4A/MOV (`mvhd` duration, `tkhd` resolution).
+  and MP4/M4A/MOV (`mvhd` duration, `tkhd` resolution). Media playback uses
+  Windows MCI (`winmm`) for WAV/MP3/MP4/M4A/WMA/AVI/MOV/MIDI, with preview-pane
+  Play/Stop buttons and `media play [--wait]` / `media stop` CLI commands.
 - Image editing in Blood: rotate left/right/180, flip horizontal/vertical,
   crop, nearest/bilinear resize, PNG/BMP encoding, in-place rotation for
   PNG/BMP and sibling `_rotated.png`/`_flipped.png` output for other formats;
@@ -220,9 +223,11 @@ Known approximations and unsupported features:
 
 - **PDF previews** extract text only; there is no page rasterizer/WebView
   rendering, so scanned/image-only PDFs show no text. **Media previews** show
-  parsed metadata; playback stays in the system player. Legacy binary Office
-  formats (`.doc`/`.xls`/`.ppt`) are not parsed. OOXML/ODF extraction is
-  text-only (no layout, images, charts or formatting).
+  parsed metadata and expose MCI Play/Stop; playback format support depends on
+  installed Windows MCI codecs, and there is no seek bar, volume control,
+  playlist UI or FLAC playback fallback (FLAC still opens in the system
+  player). Legacy binary Office formats (`.doc`/`.xls`/`.ppt`) are not parsed.
+  OOXML/ODF extraction is text-only (no layout, images, charts or formatting).
 - **Image editing** supports PNG and BMP output; JPEG/GIF/WebP/TIFF/QOI/TGA
   inputs are decoded and edited, but actions save a sibling PNG copy instead of
   rewriting the original format. The UI exposes rotate/flip/crop/resize/
