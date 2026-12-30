@@ -880,6 +880,11 @@ pub fn media_stop() -> u32 needs { std.sys.Fs, WinFs, WinShell } {
     if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
 }
 
+pub fn launch_new_window(path: str) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let rc = WinShell.launch_new_window(std.bytes.of_str(path))
+    if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }
+}
+
 pub fn open_properties_dialog(path: str) -> u32 needs { std.sys.Fs, WinFs, WinShell } {
     let rc = WinShell.open_properties(std.bytes.of_str(path))
     if rc == 0 { FS_STATUS_SUCCESS } else { FS_STATUS_GENERIC }

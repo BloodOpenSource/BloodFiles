@@ -342,6 +342,7 @@ test "ui drag-to-folder moves items and context menu exposes new actions" {
         assert w.slab.shown.find(ui.key("root").child("ctx_overlay").child("ctx_menu").child("ctx_shortcut")) is .Some(_)
         assert w.slab.shown.find(ui.key("root").child("ctx_overlay").child("ctx_menu").child("ctx_shelf")) is .Some(_)
         assert w.slab.shown.find(ui.key("root").child("ctx_overlay").child("ctx_menu").child("ctx_shell_menu")) is .Some(_)
+        assert w.slab.shown.find(ui.key("root").child("ctx_overlay").child("ctx_menu").child("ctx_open_window")) is .Some(_)
         let _ = cmds
     }
 }

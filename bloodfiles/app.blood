@@ -291,6 +291,7 @@ fn print_help() needs { std.sys.Stdio } {
     out_line("  signature <path> [--json]")
     out_line("  shell-menu <path> [--list] [--json]  Native Windows shell context menu")
     out_line("  media play <path> [--wait] | media stop   Audio/video playback (MCI)")
+    out_line("  window [path]                 Open a new BloodFiles window")
     out_line("  ads list <path> | ads read|write|delete <path:stream> [text]")
     out_line("  shortcut <lnk> <target> [args] [desc] [workdir]")
     out_line("  open|explore|terminal|properties <path> | copy-path <path> [--quotes]")
@@ -1308,6 +1309,15 @@ fn cmd_security(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
     0
 }
 
+fn cmd_window(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell } {
+    let pos = positionals(args.clone(), [])
+    let path = if pos.len() > 0 { pos[0].clone() } else { "".clone() }
+    let rc = files.launch_new_window(path.clone())
+    if rc != files.FS_STATUS_SUCCESS { err_line("window: could not open a new window"); return 1 }
+    out_line("new window opened")
+    0
+}
+
 fn cmd_media(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, files.WinFs, files.WinShell } {
     let pos = positionals(args.clone(), [])
     if pos.len() == 0 { err_line("media: usage: media play <path> [--wait] | media stop"); return 1 }
@@ -1520,6 +1530,7 @@ fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env,
     if cmd == "signature" { return cmd_signature(rest) }
     if cmd == "shell-menu" || cmd == "context-menu" { return cmd_shell_menu(rest) }
     if cmd == "media" { return cmd_media(rest) }
+    if cmd == "window" || cmd == "new-window" { return cmd_window(rest) }
     if cmd == "ads" { return cmd_ads(rest) }
     if cmd == "shortcut" { return cmd_shortcut(rest) }
     if cmd == "open" || cmd == "explore" || cmd == "terminal" || cmd == "properties" || cmd == "copy-path" {

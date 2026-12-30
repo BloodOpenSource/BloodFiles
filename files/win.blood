@@ -55,6 +55,7 @@ pub shareable extern service WinShell {
     fn media_play(path: [u8]) -> i32 = "bloodfiles_media_play"
     fn media_play_wait(path: [u8]) -> i32 = "bloodfiles_media_play_wait"
     fn media_stop() -> i32 = "bloodfiles_media_stop"
+    fn launch_new_window(path: [u8]) -> i32 = "bloodfiles_launch_new_window"
 }
 
 pub fn parse_string_array(json: str) -> Vec<str> {

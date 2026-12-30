@@ -758,6 +758,8 @@ test "shell context menu entries parse and action registers" {
         assert entries[1].id == 7 && entries[1].submenu && !entries[1].enabled
         assert parse_shell_menu_entries("".clone()).len() == 0
         assert action_requires_selection("ShowShellContextMenu".clone())
+        assert find_action("NewWindow".clone()) is .Some(_)
+        assert find_action("OpenInNewWindow".clone()) is .Some(_)
         let ctx = ActionContext { selection_count: 1, selected_is_single: true, file_count: 1 }
         let results = palette_search("windows context".clone(), ctx)
         let found = false

@@ -396,6 +396,27 @@ int32_t bloodfiles_shell_context_menu_show(const uint8_t *path, size_t plen) {
     return rc;
 }
 
+int32_t bloodfiles_launch_new_window(const uint8_t *path, size_t plen) {
+    wchar_t exe[4096];
+    DWORD n = GetModuleFileNameW(NULL, exe, 4096);
+    if (n == 0 || n >= 4096) return 1;
+    wchar_t *wpath = (path && plen > 0) ? bf_utf8_to_wide(path, plen) : NULL;
+    wchar_t args[8192];
+    if (wpath && wpath[0]) _snwprintf(args, 8192, L"ui \"%ls\"", wpath);
+    else _snwprintf(args, 8192, L"ui");
+    SHELLEXECUTEINFOW sei;
+    memset(&sei, 0, sizeof sei);
+    sei.cbSize = sizeof sei;
+    sei.fMask = SEE_MASK_FLAG_NO_UI;
+    sei.lpVerb = L"open";
+    sei.lpFile = exe;
+    sei.lpParameters = args;
+    sei.nShow = SW_SHOWNORMAL;
+    BOOL ok = ShellExecuteExW(&sei);
+    if (wpath) free(wpath);
+    return ok ? 0 : 1;
+}
+
 int32_t bloodfiles_open_properties(const uint8_t *path, size_t plen) {
     if (!path || plen == 0) return 1;
     wchar_t *wpath = bf_utf8_to_wide(path, plen);

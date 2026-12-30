@@ -33,9 +33,13 @@ blood build bloodfiles.app.main -o build/bloodfiles.exe
 ## Desktop UI
 
 `bloodfiles.exe` (or the GUI-subsystem `BloodFiles Desktop.exe` built by the
-release script) opens a single 1280x800 window with:
+release script) opens a 1280x800 desktop window with:
 
 - **Tab bar** — multiple tabs, active tab highlighting, close and new-tab buttons.
+- **Multi-window** — `New window` (`Ctrl+N`/`NewWindow` action/`window` CLI)
+  and the context-menu `Open in new window` action launch a separate
+  BloodFiles process window at the target path. Windows keep independent tabs
+  and state; the shared `session.json` is last-writer-wins.
 - **Session persistence** — restores tabs, active tab, layout, sidebar/info/preview/
   dual-pane state, theme and recent/pinned lists from `session.json` on launch,
   and saves settings, tags and session after navigation, tab and action changes.
@@ -58,9 +62,9 @@ release script) opens a single 1280x800 window with:
   size and other configured columns; the Details header and rows honor column
   visibility/order settings with context-aware Path, Git, tag and Recycle Bin
   columns) and Cards/Grid tiles, grouped headers, empty and error states, plus a right-click
-  context menu (Open, Open in new tab, Preview, Copy, Cut, Paste, Rename,
-  Delete, Compress, Extract, Copy path, Create shortcut, Pin to sidebar, Add
-  stream, Properties, Windows menu, image actions). In ungrouped Details/List views, rows
+  context menu (Open, Open in new tab, Open in new window, Preview, Copy, Cut,
+  Paste, Rename, Delete, Compress, Extract, Copy path, Create shortcut, Pin to
+  sidebar, Add stream, Properties, Windows menu, image actions). In ungrouped Details/List views, rows
   can be dragged onto folder rows to move the selected items into that folder.
   Renaming a single item in Details/List uses an inline name field (Enter or
   blur commits, Escape cancels, validation errors stay in the field); cards/
@@ -89,7 +93,7 @@ release script) opens a single 1280x800 window with:
 - **Status center** — operation history popup with running/completed/failed
   states, plus toast messages.
 - **Keyboard shortcuts** — Ctrl+C/X/V, F2, Delete, F5, Ctrl+A, Ctrl+Shift+N,
-  Ctrl+T, Ctrl+W, Ctrl+Shift+P, Ctrl+Shift+S (shelf pane), Ctrl+L, Ctrl+,
+  Ctrl+N (new window), Ctrl+T, Ctrl+W, Ctrl+Shift+P, Ctrl+Shift+S (shelf pane), Ctrl+L, Ctrl+,
   (settings), Ctrl+F, Ctrl+Z/Y,
   F11 (full screen), Escape, Up/Down
   (selection move), Shift+Up/Down (extend selection), Home/End/PageUp/PageDown,
@@ -114,7 +118,7 @@ Run `bloodfiles help` for the full list. Highlights:
 | Shell | `open`, `explore`, `terminal`, `properties`, `copy-path`, `shortcut`, `drive format/eject` |
 | Git | `git status/info/branches/log/checkout/init/clone/fetch/pull/push` |
 | App | `settings show/get/set/path/reset`, `session show/path`, `actions list/search/show` |
-| UI | `ui`, `gui`, `browse` (all open the desktop window) |
+| UI | `ui`, `gui`, `browse` (open the desktop window), `window [path]` (open a new window) |
 
 Bulk rename tokens: `%name%`, `%ext%`, `%counter%`, `%n%`, `%date%`.
 

@@ -219,9 +219,14 @@ pub fn dispatch_action(mut app: AppState, mut settings: Settings, mut tags: TagS
         mut_msg = "Opened tab ${id}"
     } else if code == "OpenInNewWindow" || code == "OpenInNewWindowFromHome" || code == "OpenInNewWindowFromSidebar" {
         let target = if paths.len() > 0 { paths[0].clone() } else { dir.clone() }
-        let id = state_open_tab(mut app, target.clone())
-        state_refresh(mut app, settings, tags.clone())
-        mut_msg = "Opened new tab ${id}"
+        let rc = launch_new_window(target.clone())
+        if rc == FS_STATUS_SUCCESS {
+            mut_msg = "Opened in new window".clone()
+        } else {
+            let id = state_open_tab(mut app, target.clone())
+            state_refresh(mut app, settings, tags.clone())
+            mut_msg = "Opened new tab ${id}"
+        }
     } else if code == "OpenInNewPane" || code == "OpenInNewPaneFromHome" || code == "OpenInNewPaneFromSidebar"
         || code == "OpenInOtherPane" || code == "OpenInOtherPaneFromHome" || code == "OpenInOtherPaneFromSidebar"
         || code == "OpenCurrentFolderInOtherPane" {
@@ -854,7 +859,8 @@ pub fn dispatch_action(mut app: AppState, mut settings: Settings, mut tags: TagS
         }
         mut_msg = action_label(code.clone())
     } else if code == "NewWindow" {
-        mut_msg = "Use New tab in this single-window build".clone()
+        let rc = launch_new_window("".clone())
+        mut_msg = if rc == FS_STATUS_SUCCESS { "Opened new window".clone() } else { "Could not open new window".clone() }
     } else if code == "EditPath" {
         mut_msg = "Edit path".clone()
     } else {

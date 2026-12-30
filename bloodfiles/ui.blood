@@ -2034,6 +2034,7 @@ fn draw_context_menu(mut v: ui.View<Msg>, s: UiState, t: ui.Theme) {
             }
             action_button(mut v, "ctx_open", "Open", t, "OpenItem")
             action_button(mut v, "ctx_open_tab", "Open in new tab", t, "OpenInNewTab")
+            action_button(mut v, "ctx_open_window", "Open in new window", t, "OpenInNewWindow")
             action_button(mut v, "ctx_preview", "Preview", t, "LaunchPreviewPopup")
             action_button(mut v, "ctx_copy", "Copy", t, "CopyItem")
             action_button(mut v, "ctx_cut", "Cut", t, "CutItem")
@@ -2182,6 +2183,7 @@ pub fn draw_ui(s: UiState, mut v: ui.View<Msg>) needs { std.sys.Clock } {
         v.key(ui.KeyIn.Char { ch: 'a' }, ui.Mods { cmd: true }, Msg.Action("SelectAll".clone()))
         v.key(ui.KeyIn.Char { ch: 'n' }, ui.Mods { cmd: true, shift: true }, Msg.Action("CreateFolder".clone()))
         v.key(ui.KeyIn.Char { ch: 't' }, ui.Mods { cmd: true }, Msg.NewTab)
+        v.key(ui.KeyIn.Char { ch: 'n' }, ui.Mods { cmd: true }, Msg.Action("NewWindow".clone()))
         v.key(ui.KeyIn.Char { ch: 's' }, ui.Mods { cmd: true, shift: true }, Msg.Action("ToggleShelfPane".clone()))
         v.key(ui.KeyIn.Char { ch: 'w' }, ui.Mods { cmd: true }, Msg.Action("CloseSelectedTab".clone()))
         v.key(ui.KeyIn.Char { ch: 'p' }, ui.Mods { cmd: true, shift: true }, Msg.Action("OpenCommandPalette".clone()))
