@@ -504,6 +504,106 @@ int32_t bloodfiles_launch_new_window(const uint8_t *path, size_t plen) {
     return ok ? 0 : 1;
 }
 
+// ---------------------------------------------------------------------------
+// OS file drag-and-drop into the main window
+// ---------------------------------------------------------------------------
+
+static HWND g_drop_hwnd = NULL;
+static WNDPROC g_drop_old_proc = NULL;
+static char **g_drop_paths = NULL;
+static size_t g_drop_count = 0;
+static size_t g_drop_cap = 0;
+
+static void bf_drop_push_utf8(char *s) {
+    if (!s) return;
+    if (g_drop_count == g_drop_cap) {
+        size_t cap = g_drop_cap ? g_drop_cap * 2 : 8;
+        char **grown = (char **)realloc(g_drop_paths, cap * sizeof(char *));
+        if (!grown) { free(s); return; }
+        g_drop_paths = grown;
+        g_drop_cap = cap;
+    }
+    g_drop_paths[g_drop_count++] = s;
+}
+
+static LRESULT CALLBACK bf_drop_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_DROPFILES) {
+        HDROP drop = (HDROP)wp;
+        UINT count = DragQueryFileW(drop, 0xFFFFFFFFu, NULL, 0);
+        for (UINT i = 0; i < count; i++) {
+            UINT len = DragQueryFileW(drop, i, NULL, 0);
+            if (len == 0) continue;
+            wchar_t *buf = (wchar_t *)malloc(((size_t)len + 1) * sizeof(wchar_t));
+            if (!buf) continue;
+            if (DragQueryFileW(drop, i, buf, len + 1) > 0) {
+                char *u = bf_wide_to_utf8_alloc(buf, NULL);
+                bf_drop_push_utf8(u);
+            }
+            free(buf);
+        }
+        DragFinish(drop);
+        return 0;
+    }
+    if (g_drop_old_proc) return CallWindowProcW(g_drop_old_proc, hwnd, msg, wp, lp);
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+typedef struct {
+    DWORD pid;
+    HWND hwnd;
+} BfFindMain;
+
+static BOOL CALLBACK bf_find_main_window(HWND hwnd, LPARAM lp) {
+    BfFindMain *ctx = (BfFindMain *)lp;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid != ctx->pid) return TRUE;
+    if (!IsWindowVisible(hwnd)) return TRUE;
+    wchar_t title[256];
+    title[0] = 0;
+    GetWindowTextW(hwnd, title, 256);
+    if (wcsncmp(title, L"BloodFiles", 10) != 0) return TRUE;
+    ctx->hwnd = hwnd;
+    return FALSE;
+}
+
+int32_t bloodfiles_drop_enable(void) {
+    if (g_drop_hwnd && IsWindow(g_drop_hwnd)) return 0;
+    BfFindMain ctx;
+    ctx.pid = GetCurrentProcessId();
+    ctx.hwnd = NULL;
+    EnumWindows(bf_find_main_window, (LPARAM)&ctx);
+    if (!ctx.hwnd) return 1;
+    WNDPROC old = (WNDPROC)SetWindowLongPtrW(ctx.hwnd, GWLP_WNDPROC, (LONG_PTR)bf_drop_wndproc);
+    if (!old) return 1;
+    g_drop_old_proc = old;
+    g_drop_hwnd = ctx.hwnd;
+    DragAcceptFiles(ctx.hwnd, TRUE);
+    ChangeWindowMessageFilterEx(ctx.hwnd, WM_DROPFILES, MSGFLT_ALLOW, NULL);
+    ChangeWindowMessageFilterEx(ctx.hwnd, 0x0049u, MSGFLT_ALLOW, NULL);
+    return 0;
+}
+
+int32_t bloodfiles_drop_poll(uint8_t *out, size_t out_cap) {
+    if (g_drop_count == 0) return 0;
+    bf_buf b;
+    bf_buf_init(&b);
+    bf_buf_append(&b, "[");
+    for (size_t i = 0; i < g_drop_count; i++) {
+        if (i > 0) bf_buf_append(&b, ",");
+        bf_buf_append_json_str(&b, g_drop_paths[i]);
+        free(g_drop_paths[i]);
+    }
+    bf_buf_append(&b, "]");
+    free(g_drop_paths);
+    g_drop_paths = NULL;
+    g_drop_count = 0;
+    g_drop_cap = 0;
+    int32_t rc = bf_copy_out(&b, out, out_cap);
+    bf_buf_free(&b);
+    return rc;
+}
+
 int32_t bloodfiles_open_properties(const uint8_t *path, size_t plen) {
     if (!path || plen == 0) return 1;
     wchar_t *wpath = bf_utf8_to_wide(path, plen);

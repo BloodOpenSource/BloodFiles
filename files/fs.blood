@@ -1005,6 +1005,19 @@ pub fn watch_close(handle: u64) -> () needs { std.sys.Fs, WinFs, WinShell } {
     let _ = WinFs.watch_close(handle)
 }
 
+pub fn drop_enable() -> u32 needs { std.sys.Fs, WinFs, WinShell } {
+    let rc = WinShell.drop_enable()
+    if rc == 0 { FS_STATUS_SUCCESS } else { 1u32 }
+}
+
+pub fn drop_poll() -> Vec<str> needs { std.sys.Fs, WinFs, WinShell } {
+    let out: Vec<str> = []
+    let buf: Vec<u8> = Vec.filled<u8>(65536, 0)
+    let n = WinShell.drop_poll(mut buf)
+    if n <= 0 { return out }
+    parse_string_array(native_str(buf, n))
+}
+
 pub fn ads_list(path: str) -> Vec<str> needs { std.sys.Fs, WinFs, WinShell } {
     win_ads_list(path)
 }

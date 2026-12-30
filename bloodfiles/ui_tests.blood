@@ -236,6 +236,32 @@ test "ui restores saved session and persists navigation and theme" {
     }
 }
 
+test "ui handles dropped files and folders" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, files.WinFs, files.WinShell } {
+        let _ = std.sys.Fs.make_dir_all("work".clone()) catch { std.sys.IoError { .. } => {} }
+        let _ = std.sys.Fs.make_dir_all("src".clone()) catch { std.sys.IoError { .. } => {} }
+        let _ = files.write_bytes_file("src\\drop.txt", std.bytes.of_str("dropped"))
+        let st = test_state()
+        handle_dropped_paths(mut st, ["src\\drop.txt".clone()])
+        assert files.exists_safe("work\\drop.txt".clone())
+        assert st.app.toast.contains("Copied 1")
+
+        let st2 = test_state()
+        st2.app.tabs[0].is_home = true
+        handle_dropped_paths(mut st2, ["src".clone()])
+        assert files.state_active_tab(st2.app.clone()).path == "src"
+        assert st2.app.toast.starts_with("Opened dropped folder")
+
+        handle_dropped_paths(mut st2, ["src".clone()])
+        assert st2.app.toast == "Cannot copy a folder into itself"
+
+        let st3 = test_state()
+        st3.app.tabs[0].is_home = true
+        handle_dropped_paths(mut st3, ["src\\drop.txt".clone()])
+        assert st3.app.toast == "Open a folder to drop files into it"
+    }
+}
+
 test "ui shelf persists across sessions" {
     provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, files.WinFs, files.WinShell } {
         let _ = std.sys.Fs.make_dir_all("work".clone()) catch { std.sys.IoError { .. } => {} }

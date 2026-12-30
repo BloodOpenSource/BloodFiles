@@ -278,13 +278,15 @@ Known approximations and unsupported features:
   are also listed in the action registry for command-palette search. The shelf
   pane, security ACL editor, inline rename and crop/resize image dialogs
   are rendered and interactive in the desktop UI.
-- **Drag and drop** is internal only: rows in ungrouped Details/List views can
-  be dragged onto a folder row to move items into it. Dragging to sidebar
-  entries/tabs, drag between windows and OS file drag-and-drop (from Explorer
-  into BloodFiles or out to other apps) are not implemented. **Huge-folder
-  views** use incremental `Load more` paging (400 items per step) instead of
-  true row virtualization, so very large folders still build rows for the
-  currently loaded slice.
+- **Drag and drop** — rows in ungrouped Details/List views can be dragged onto
+  a folder row to move items into it. Dropping files or folders from Explorer
+  onto the BloodFiles window copies them into the active folder (or opens a
+  dropped folder when Home or another special view is active; dropping a
+  folder into itself is rejected). Dragging to sidebar entries/tabs, drag
+  between windows and dragging out to other apps are not implemented.
+  **Huge-folder views** use incremental `Load more` paging (400 items per step)
+  instead of true row virtualization, so very large folders still build rows
+  for the currently loaded slice.
 - **Native Windows shell context menu**: the `Windows menu` context action
   (`ShowShellContextMenu`) and `shell-menu <path>` invoke the real Windows
   shell context menu (standard verbs such as Open, Open with, Cut/Copy/Paste,
