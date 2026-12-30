@@ -47,6 +47,14 @@ pub fn probe_image_size(bytes: [u8], max_pixels: u64) -> Option<(u32, u32)> {
     .Some((w, h))
 }
 
+pub fn probe_image_file_size(path: str) -> Option<(u32, u32)> needs { std.sys.Fs, WinFs, WinShell } {
+    let bytes = match read_bytes_opt(path.clone()) {
+        .Some(b) => b,
+        .None => return .None,
+    }
+    probe_image_size(bytes.view_of(), 64_000_000)
+}
+
 /// Decode an image file into tightly packed RGBA8 pixels (bounded by `max_pixels`).
 pub fn decode_image_rgba(bytes: [u8], max_pixels: u64) -> Option<ImageRgba> {
     let rec: Vec<u8> = Vec.filled<u8>(16, 0)

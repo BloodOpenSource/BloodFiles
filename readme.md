@@ -69,11 +69,16 @@ release script) opens a single 1280x800 window with:
   properties sections. Image previews expose Rotate/Flip/Set wallpaper and
   zoom controls (Fit, +/-).
 - **Dual pane** — vertical or horizontal split with an independent secondary tab.
+- **Shelf pane** — temporary collection of paths (Add to shelf from the context
+  menu/palette; select rows, Copy/Cut/Remove/Clear, paste into the active
+  folder; cut shelf items are removed from the shelf after a successful paste).
+  Toggle it from the toolbar, `Ctrl+Shift+S` or the settings action; shelf
+  contents live for the session and are not persisted.
 - **Dialogs** — rename, new folder/file, delete/recycle confirmation, conflict
   resolution, compress, extract, bulk rename, shortcut, folder alias, key
   binding, Git clone/branch, properties, alternate data streams, permission
-  entry/owner dialogs, paginated settings (Appearance, Layout, Folders,
-  Actions, About) with working toggles
+  entry/owner dialogs, image crop/resize dialogs, paginated settings
+  (Appearance, Layout, Folders, Actions, About) with working toggles
   for theme, date format, size units, layout/sort/group, panes, toolbar/status
   bar, hidden/protected/extensions, delete/conflict policies, archive format
   and compression, search/thumbnail/smooth-scroll options, Home widgets and
@@ -81,7 +86,8 @@ release script) opens a single 1280x800 window with:
 - **Status center** — operation history popup with running/completed/failed
   states, plus toast messages.
 - **Keyboard shortcuts** — Ctrl+C/X/V, F2, Delete, F5, Ctrl+A, Ctrl+Shift+N,
-  Ctrl+T, Ctrl+W, Ctrl+Shift+P, Ctrl+L, Ctrl+, (settings), Ctrl+F, Ctrl+Z/Y,
+  Ctrl+T, Ctrl+W, Ctrl+Shift+P, Ctrl+Shift+S (shelf pane), Ctrl+L, Ctrl+,
+  (settings), Ctrl+F, Ctrl+Z/Y,
   F11 (full screen), Escape, Up/Down
   (selection move), Shift+Up/Down (extend selection), Home/End/PageUp/PageDown,
   Enter (open focused item / submit path edit), Backspace (up), Alt+Up (up),
@@ -185,8 +191,9 @@ Implemented in Blood with Windows-native shims:
 - Image editing in Blood: rotate left/right/180, flip horizontal/vertical,
   crop, nearest/bilinear resize, PNG/BMP encoding, in-place rotation for
   PNG/BMP and sibling `_rotated.png`/`_flipped.png` output for other formats;
-  `RotateLeft`/`RotateRight`/`FlipHorizontal`/`FlipVertical` actions and
-  `SetAsWallpaperBackground` via `SystemParametersInfoW`.
+  `RotateLeft`/`RotateRight`/`FlipHorizontal`/`FlipVertical`/`CropImage`/
+  `ResizeImage` actions (including crop/resize dialogs prefilled from the image
+  dimensions) and `SetAsWallpaperBackground` via `SystemParametersInfoW`.
 - Cloud sync status inferred from Windows placeholder attributes and
   OneDrive/SharePoint paths (`Online-only`, `Always available`,
   `Available on demand`, `Offline`, `Available locally`), used by the sync
@@ -215,8 +222,8 @@ Known approximations and unsupported features:
   text-only (no layout, images, charts or formatting).
 - **Image editing** supports PNG and BMP output; JPEG/GIF/WebP/TIFF/QOI/TGA
   inputs are decoded and edited, but actions save a sibling PNG copy instead of
-  rewriting the original format. There is no crop/resize UI dialog (CLI only);
-  the UI exposes rotate/flip/wallpaper buttons.
+  rewriting the original format. The UI exposes rotate/flip/crop/resize/
+  wallpaper buttons, with crop and resize dialogs writing sibling PNG files.
 - **Share, Start menu pinning, lock-screen/slideshow backgrounds, shell
   extension/context-menu integration and real cloud provider sync APIs** are
   not implemented; sync status is attribute/path-based. `open_properties`
@@ -239,7 +246,9 @@ Known approximations and unsupported features:
   thumbnails, smooth scrolling, natural-language search, folder sizes, widgets,
   toolbar/status bar, shelf pane and column visibility) are implemented in the
   shared command dispatcher and surfaced in the settings dialog pages; they
-  are also listed in the action registry for command-palette search.
+  are also listed in the action registry for command-palette search. The shelf
+  pane, security ACL editor and crop/resize image dialogs are rendered and
+  interactive in the desktop UI.
 - **Drag and drop** is internal only: rows in ungrouped Details/List views can
   be dragged onto a folder row to move items into it. Dragging to sidebar
   entries/tabs, drag between windows and OS file drag-and-drop (from Explorer

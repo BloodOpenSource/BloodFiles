@@ -70,6 +70,8 @@ pub fn dialog_new(kind: DialogKind) -> DialogModel {
         .CreateAlternateDataStream => { model.title = "Add alternate data stream".clone(); model.confirm_label = "Save".clone() },
         .AddAccessEntry => { model.title = "Add permission entry".clone(); model.confirm_label = "Add".clone() },
         .SetOwner => { model.title = "Change owner".clone(); model.confirm_label = "Change".clone() },
+        .CropImage => { model.title = "Crop image".clone(); model.confirm_label = "Crop".clone() },
+        .ResizeImage => { model.title = "Resize image".clone(); model.confirm_label = "Resize".clone() },
         _ => {},
     }
     model
@@ -337,6 +339,48 @@ pub fn security_owner_dialog(path: str) -> DialogModel {
     model
 }
 
+pub fn crop_image_dialog(path: str, width: u32, height: u32) -> DialogModel {
+    let model = dialog_new(.CropImage)
+    model.message = "Crop ${file_name(path)} (${width} x ${height})".clone()
+    model.input = "0".clone()
+    model.input2 = "0".clone()
+    model.input3 = "${width}"
+    model.input4 = "${height}"
+    model.paths = [path.clone()]
+    model
+}
+
+pub fn resize_image_dialog(path: str, width: u32, height: u32) -> DialogModel {
+    let model = dialog_new(.ResizeImage)
+    model.message = "Resize ${file_name(path)} (${width} x ${height})".clone()
+    model.input = "${width}"
+    model.input2 = "${height}"
+    model.options = ["Bilinear", "Nearest"]
+    model.selected = 0
+    model.paths = [path.clone()]
+    model
+}
+
+pub fn crop_image_rect(model: DialogModel) -> Option<(i64, i64, u64, u64)> {
+    let x = std.text.parse_i64(std.text.trim(model.input.clone())) catch { _ => return .None }
+    let y = std.text.parse_i64(std.text.trim(model.input2.clone())) catch { _ => return .None }
+    let w = std.text.parse_u64(std.text.trim(model.input3.clone())) catch { _ => return .None }
+    let h = std.text.parse_u64(std.text.trim(model.input4.clone())) catch { _ => return .None }
+    if x < 0 || y < 0 || w == 0 || h == 0 || w > 100000 || h > 100000 { return .None }
+    .Some((x, y, w, h))
+}
+
+pub fn resize_image_size(model: DialogModel) -> Option<(u32, u32)> {
+    let w = std.text.parse_u64(std.text.trim(model.input.clone())) catch { _ => return .None }
+    let h = std.text.parse_u64(std.text.trim(model.input2.clone())) catch { _ => return .None }
+    if w == 0 || h == 0 || w > 100000 || h > 100000 { return .None }
+    .Some((w.to_u32(), h.to_u32()))
+}
+
+pub fn resize_image_filter(model: DialogModel) -> ResizeFilter {
+    if model.selected == 1 { .Nearest } else { .Bilinear }
+}
+
 /// Validate dialog inputs; returns a user-facing error or none.
 pub fn validate_dialog(model: DialogModel) -> Option<str> {
     match model.kind {
@@ -387,6 +431,16 @@ pub fn validate_dialog(model: DialogModel) -> Option<str> {
             if principal.len() == 0 { return .Some("Enter a user, group, or SID".clone()) }
             .None
         },
+        .CropImage => {
+            if model.paths.len() == 0 { return .Some("No image selected".clone()) }
+            if crop_image_rect(model) is .None { return .Some("Enter a valid crop rectangle (x, y, width, height)".clone()) }
+            .None
+        },
+        .ResizeImage => {
+            if model.paths.len() == 0 { return .Some("No image selected".clone()) }
+            if resize_image_size(model) is .None { return .Some("Enter valid width and height (1-100000)".clone()) }
+            .None
+        },
         .Conflict => .None,
         _ => .None,
     }
@@ -399,6 +453,7 @@ pub fn dialog_to_text(model: DialogModel) -> str {
     if model.input.len() > 0 { out.push("Input: ${model.input}") }
     if model.input2.len() > 0 { out.push("Second: ${model.input2}") }
     if model.input3.len() > 0 { out.push("Third: ${model.input3}") }
+    if model.input4.len() > 0 { out.push("Fourth: ${model.input4}") }
     if model.options.len() > 0 {
         for i in 0..model.options.len() {
             let mark = if i == model.selected { ">" } else { " " }

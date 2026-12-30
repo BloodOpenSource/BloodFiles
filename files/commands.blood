@@ -90,21 +90,53 @@ pub fn dispatch_action(mut app: AppState, mut settings: Settings, mut tags: TagS
     let paths = selected_paths_of(app.clone())
     let dir = active_directory(app.clone())
     let mut_msg = "".clone()
-    if code == "CopyItem" || code == "CutItem" || code == "CopyItemFromHome" || code == "CopyItemFromSidebar"
-        || code == "CopyItemFromShelf" || code == "CutItemFromShelf" {
+    if code == "AddToShelf" {
+        if paths.len() == 0 {
+            mut_msg = "Select items to add to the shelf".clone()
+        } else {
+            let added = shelf_add(mut app, paths.clone())
+            app.shelf_open = true
+            settings.show_shelf_pane = true
+            if app.shelf_selected < 0 && app.shelf_items.len() > 0 {
+                app.shelf_selected = 0
+            }
+            mut_msg = if added == 0 { "Already on the shelf".clone() } else { "Added ${format_count(added)} to shelf" }
+        }
+    } else if code == "CopyItemFromShelf" || code == "CutItemFromShelf" {
+        if app.shelf_selected < 0 || app.shelf_selected.to_u64() >= app.shelf_items.len() {
+            mut_msg = "Select a shelf item first".clone()
+        } else {
+            let idx = app.shelf_selected.to_u64()
+            let p = app.shelf_items[idx].clone()
+            let cut = code == "CutItemFromShelf"
+            let _ = state_copy_to_clipboard(mut app, [p.clone()], cut)
+            mut_msg = if cut { "Cut ${file_name(p)}".clone() } else { "Copied ${file_name(p)}".clone() }
+        }
+    } else if code == "CopyItem" || code == "CutItem" || code == "CopyItemFromHome" || code == "CopyItemFromSidebar" {
         if paths.len() == 0 { return "Select an item first".clone() }
-        let cut = code == "CutItem" || code == "CutItemFromShelf"
+        let cut = code == "CutItem"
         let _ = state_copy_to_clipboard(mut app, paths.clone(), cut)
         mut_msg = if cut { "Cut ${format_count(paths.len())} items".clone() } else { "Copied ${format_count(paths.len())} items".clone() }
     } else if code == "PasteItem" {
         let dest = if is_special_path(dir.clone()) { return "Open a folder before pasting".clone() } else { dir.clone() }
+        let pasted_paths = app.clipboard_paths.clone()
+        let pasted_cut = app.clipboard_cut
         let summary = state_paste(mut app, dest.clone(), settings.conflicts_resolve_option)
         if summary.requires_confirmation { mut_msg = "Confirmation required".clone() }
         else if summary.errors.len() > 0 { mut_msg = summary.errors[0].clone() }
-        else { mut_msg = "Pasted: ${format_operation_summary(summary.clone())}"; refresh_after(mut app, settings, tags.clone()) }
+        else {
+            if pasted_cut && pasted_paths.len() > 0 { let _ = shelf_remove_paths(mut app, pasted_paths.clone()) }
+            mut_msg = "Pasted: ${format_operation_summary(summary.clone())}"
+            refresh_after(mut app, settings, tags.clone())
+        }
     } else if code == "PasteItemToSelection" {
         if selected.len() == 1 && selected[0].is_folder() {
+            let pasted_paths = app.clipboard_paths.clone()
+            let pasted_cut = app.clipboard_cut
             let summary = state_paste(mut app, selected[0].path.clone(), settings.conflicts_resolve_option)
+            if pasted_cut && pasted_paths.len() > 0 && summary.errors.len() == 0 {
+                let _ = shelf_remove_paths(mut app, pasted_paths.clone())
+            }
             mut_msg = format_operation_summary(summary.clone())
             refresh_after(mut app, settings, tags.clone())
         } else { mut_msg = "Select a folder".clone() }
@@ -131,7 +163,16 @@ pub fn dispatch_action(mut app: AppState, mut settings: Settings, mut tags: TagS
             }
             refresh_after(mut app, settings, tags.clone())
         }
-    } else if code == "DeleteItem" || code == "DeleteItemPermanently" || code == "DeleteItemFromShelf" {
+    } else if code == "DeleteItemFromShelf" {
+        if app.shelf_selected < 0 || app.shelf_selected.to_u64() >= app.shelf_items.len() {
+            mut_msg = "Select a shelf item first".clone()
+        } else {
+            let idx = app.shelf_selected.to_u64()
+            let name = file_name(app.shelf_items[idx].clone())
+            let _ = shelf_remove_at(mut app, idx)
+            mut_msg = "Removed ${name} from shelf".clone()
+        }
+    } else if code == "DeleteItem" || code == "DeleteItemPermanently" {
         let permanent = code == "DeleteItemPermanently"
         let summary = state_delete(mut app, paths.clone(), permanent, settings.delete_confirmation_policy, false)
         if summary.requires_confirmation {
@@ -381,6 +422,26 @@ pub fn dispatch_action(mut app: AppState, mut settings: Settings, mut tags: TagS
                 }
                 refresh_after(mut app, settings, tags.clone())
                 state_update_preview(mut app, settings.clone())
+            }
+        }
+    } else if code == "CropImage" || code == "ResizeImage" {
+        if paths.len() == 0 {
+            mut_msg = "Select an image first".clone()
+        } else if !image_is_editable_name(file_name(paths[0].clone())) {
+            mut_msg = "Selected item is not an image".clone()
+        } else {
+            let target = paths[0].clone()
+            match probe_image_file_size(target.clone()) {
+                .Some(dims) => {
+                    if code == "CropImage" {
+                        app.dialog = crop_image_dialog(target.clone(), dims.0, dims.1)
+                        mut_msg = "Crop image".clone()
+                    } else {
+                        app.dialog = resize_image_dialog(target.clone(), dims.0, dims.1)
+                        mut_msg = "Resize image".clone()
+                    }
+                },
+                .None => mut_msg = "Could not read image dimensions".clone(),
             }
         }
     } else if code == "SetAsWallpaperBackground" {
@@ -967,6 +1028,51 @@ pub fn confirm_dialog(mut app: AppState, mut settings: Settings, mut tags: TagSt
                 }
                 state_update_properties(mut app, settings.clone())
                 mut_msg = "Owner set to ${principal}"
+            }
+        },
+        .CropImage => {
+            if model.paths.len() > 0 {
+                let src = model.paths[0].clone()
+                let rect = match crop_image_rect(model.clone()) {
+                    .Some(r) => r,
+                    .None => {
+                        app.dialog.error = "Enter a valid crop rectangle (x, y, width, height)".clone()
+                        return app.dialog.error.clone()
+                    },
+                }
+                let parent = parent_path(src.clone()) ?? ".".clone()
+                let stem = file_stem(file_name(src.clone()))
+                let dest = unique_available_path(parent, "${stem}_crop.png", false)
+                let r = edit_image_file(src.clone(), dest.clone(), .None, .Some(rect), .None)
+                if r.status != FS_STATUS_SUCCESS {
+                    app.dialog.error = if r.error.len() > 0 { r.error.clone() } else { "Could not crop image".clone() }
+                    return app.dialog.error.clone()
+                }
+                state_update_preview(mut app, settings.clone())
+                mut_msg = "Saved ${file_name(r.path.clone())} (${r.width} x ${r.height})"
+            }
+        },
+        .ResizeImage => {
+            if model.paths.len() > 0 {
+                let src = model.paths[0].clone()
+                let dims = match resize_image_size(model.clone()) {
+                    .Some(d) => d,
+                    .None => {
+                        app.dialog.error = "Enter valid width and height (1-100000)".clone()
+                        return app.dialog.error.clone()
+                    },
+                }
+                let filter = resize_image_filter(model.clone())
+                let parent = parent_path(src.clone()) ?? ".".clone()
+                let stem = file_stem(file_name(src.clone()))
+                let dest = unique_available_path(parent, "${stem}_${dims.0}x${dims.1}.png", false)
+                let r = edit_image_file(src.clone(), dest.clone(), .None, .None, .Some((dims.0, dims.1, filter)))
+                if r.status != FS_STATUS_SUCCESS {
+                    app.dialog.error = if r.error.len() > 0 { r.error.clone() } else { "Could not resize image".clone() }
+                    return app.dialog.error.clone()
+                }
+                state_update_preview(mut app, settings.clone())
+                mut_msg = "Saved ${file_name(r.path.clone())} (${r.width} x ${r.height})"
             }
         },
         _ => {},

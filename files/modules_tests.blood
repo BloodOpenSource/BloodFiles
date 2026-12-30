@@ -663,6 +663,92 @@ test "image edit transforms and PNG/BMP roundtrips" {
     }
 }
 
+test "crop and resize image dialogs" {
+    let px: Vec<u8> = [255u8, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 0]
+    let img = ImageRgba { w: 3, h: 1, pixels: px.clone() }
+    let png = encode_png_rgba(img.clone())
+    let crop_dlg = crop_image_dialog("C:\\img\\tiny.png".clone(), 3u32, 1u32)
+    assert crop_dlg.kind == .CropImage
+    assert crop_dlg.input == "0" && crop_dlg.input2 == "0"
+    assert crop_dlg.input3 == "3" && crop_dlg.input4 == "1"
+    assert validate_dialog(crop_dlg.clone()) is .None
+    assert crop_image_rect(crop_dlg.clone()) is .Some(_)
+    let bad_crop = crop_dlg.clone()
+    bad_crop.input = "-1".clone()
+    assert validate_dialog(bad_crop.clone()) is .Some(_)
+    assert crop_image_rect(bad_crop) is .None
+    let resize_dlg = resize_image_dialog("C:\\img\\tiny.png".clone(), 3u32, 1u32)
+    assert resize_dlg.kind == .ResizeImage
+    assert resize_dlg.input == "3" && resize_dlg.input2 == "1"
+    assert resize_dlg.options.len() == 2
+    assert resize_image_filter(resize_dlg.clone()) == .Bilinear
+    resize_dlg.selected = 1
+    assert resize_image_filter(resize_dlg.clone()) == .Nearest
+    assert validate_dialog(resize_dlg.clone()) is .None
+    let bad_resize = resize_dlg.clone()
+    bad_resize.input = "0".clone()
+    assert validate_dialog(bad_resize.clone()) is .Some(_)
+    assert resize_image_size(bad_resize) is .None
+
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, WinFs, WinShell } {
+        let _ = std.sys.Fs.make_dir_all("img".clone()) catch { std.sys.IoError { .. } => {} }
+        let rc = write_bytes_file("img\\tiny.png", png.view_of())
+        assert rc == FS_STATUS_SUCCESS
+        assert probe_image_file_size("img\\tiny.png".clone()) is .Some(_)
+        let app = new_app_state()
+        let settings = Settings.new()
+        let tags = TagStore {}
+        state_navigate(mut app, "img".clone(), true, settings.clone(), tags.clone())
+        let tab = state_active_tab(app.clone())
+        let idx = find_item_index(tab.visible.clone(), "img\\tiny.png".clone())
+        assert idx >= 0
+        let sel = tab.selection.clone()
+        selection_select_only(mut sel, idx)
+        app.tabs[state_active_index(app.clone())].selection = sel
+
+        let msg = dispatch_action(mut app, mut settings, mut tags, "CropImage".clone())
+        assert msg == "Crop image"
+        assert app.dialog.kind == .CropImage
+        app.dialog.input = "1".clone()
+        app.dialog.input2 = "0".clone()
+        app.dialog.input3 = "2".clone()
+        app.dialog.input4 = "1".clone()
+        let cs2 = settings.clone()
+        let ct2 = tags.clone()
+        let msg2 = confirm_dialog(mut app, mut cs2, mut ct2)
+        assert msg2.starts_with("Saved tiny_crop.png")
+        assert app.dialog.kind == .None
+        assert exists_safe("img\\tiny_crop.png".clone())
+        let cropped = decode_image_rgba((read_bytes_opt("img\\tiny_crop.png".clone()) ?? Vec.new()).view_of(), 1_000_000)
+        assert cropped is .Some(_)
+        let cimg = cropped ?? img.clone()
+        assert cimg.w == 2 && cimg.h == 1
+
+        let tab2 = state_active_tab(app.clone())
+        let idx2 = find_item_index(tab2.visible.clone(), "img\\tiny.png".clone())
+        assert idx2 >= 0
+        let sel2 = tab2.selection.clone()
+        selection_select_only(mut sel2, idx2)
+        app.tabs[state_active_index(app.clone())].selection = sel2
+        let msg3 = dispatch_action(mut app, mut settings, mut tags, "ResizeImage".clone())
+        assert msg3 == "Resize image"
+        assert app.dialog.kind == .ResizeImage
+        app.dialog.input = "6".clone()
+        app.dialog.input2 = "2".clone()
+        app.dialog.selected = 1
+        let cs4 = settings.clone()
+        let ct4 = tags.clone()
+        let msg4 = confirm_dialog(mut app, mut cs4, mut ct4)
+        assert msg4.starts_with("Saved tiny_6x2.png")
+        assert app.dialog.kind == .None
+        assert exists_safe("img\\tiny_6x2.png".clone())
+        let resized = decode_image_rgba((read_bytes_opt("img\\tiny_6x2.png".clone()) ?? Vec.new()).view_of(), 1_000_000)
+        assert resized is .Some(_)
+        let rimg = resized ?? img.clone()
+        assert rimg.w == 6 && rimg.h == 2
+    }
+}
+
 test "pdf text extraction and preview" {
     let content = "BT /F1 12 Tf 72 720 Td (Hello PDF) Tj 0 -14 Td (Second line) Tj ET"
     let pdf = "%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n2 0 obj << /Length 999 >> stream\n${content}\nendstream endobj\n"
@@ -952,6 +1038,27 @@ test "command dispatch closes tab groups, ADS dialog and shortcut paste" {
 
         let msg4 = dispatch_action(mut app, mut settings, mut tags, "PasteItemAsShortcut".clone())
         assert msg4 == "Clipboard is empty"
+
+        let msg_shelf = dispatch_action(mut app, mut settings, mut tags, "AddToShelf".clone())
+        assert msg_shelf == "Added 1 to shelf"
+        assert app.shelf_open
+        assert settings.show_shelf_pane
+        assert app.shelf_items.len() == 1
+        assert app.shelf_selected == 0
+        let msg_shelf_again = dispatch_action(mut app, mut settings, mut tags, "AddToShelf".clone())
+        assert msg_shelf_again == "Already on the shelf"
+        let msg_copy_shelf = dispatch_action(mut app, mut settings, mut tags, "CopyItemFromShelf".clone())
+        assert msg_copy_shelf == "Copied a.txt"
+        assert app.clipboard_paths.len() == 1
+        assert !app.clipboard_cut
+        let msg_cut_shelf = dispatch_action(mut app, mut settings, mut tags, "CutItemFromShelf".clone())
+        assert msg_cut_shelf == "Cut a.txt"
+        assert app.clipboard_cut
+        let msg_remove_shelf = dispatch_action(mut app, mut settings, mut tags, "DeleteItemFromShelf".clone())
+        assert msg_remove_shelf == "Removed a.txt from shelf"
+        assert app.shelf_items.len() == 0
+        assert app.shelf_selected < 0
+        assert shelf_contains(app.clone(), "work\\a.txt".clone()) == false
     }
 }
 

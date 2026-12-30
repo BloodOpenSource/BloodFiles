@@ -330,6 +330,7 @@ test "ui drag-to-folder moves items and context menu exposes new actions" {
         let _ = w.step_with(st.clone(), mut sh, text, |s, mut v| { draw_ui(s, mut v) })
         assert w.slab.shown.find(ui.key("root").child("ctx_overlay").child("ctx_menu").child("ctx_ads")) is .Some(_)
         assert w.slab.shown.find(ui.key("root").child("ctx_overlay").child("ctx_menu").child("ctx_shortcut")) is .Some(_)
+        assert w.slab.shown.find(ui.key("root").child("ctx_overlay").child("ctx_menu").child("ctx_shelf")) is .Some(_)
         let _ = cmds
     }
 }
@@ -489,6 +490,87 @@ test "ui security dialogs and properties ACL editor" {
         assert w2.slab.shown.find(props_path.child("sec_actions").child("sec_own")) is .Some(_)
         assert w2.slab.shown.find(props_path.child("sec_sig")) is .Some(_)
         assert w2.slab.shown.find(props_path.child("sig_signer")) is .Some(_)
+        let _ = cmds
+    }
+}
+
+test "ui shelf pane adds, selects, copies and removes items" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, files.WinFs, files.WinShell } {
+        let _ = std.sys.Fs.make_dir_all("work".clone()) catch { std.sys.IoError { .. } => {} }
+        let _ = files.write_bytes_file("work\\a.txt", std.bytes.of_str("alpha"))
+        let _ = files.write_bytes_file("work\\b.txt", std.bytes.of_str("beta"))
+        let st = test_state()
+        let tab = files.state_active_tab(st.app.clone())
+        let idx = item_index(st.clone(), "a.txt".clone())
+        assert idx < tab.visible.len()
+        let sel = tab.selection.clone()
+        files.selection_select_only(mut sel, idx.to_i64())
+        st.app.tabs[files.state_active_index(st.app.clone())].selection = sel
+        let cmds = ui.Cmds.new<Msg>()
+        let cmds = on_ui_core(mut st, Msg.Action("AddToShelf".clone()), move cmds)
+        assert st.app.shelf_open
+        assert st.app.shelf_items.len() == 1
+        assert st.app.shelf_selected == 0
+        let w = ui.Scene.open<Msg>(64u64, 1280.0, 800.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let text = ui.OutlineText {}
+        let _ = w.step_with(st.clone(), mut sh, text, |s, mut v| { draw_ui(s, mut v) })
+        let shelf_path = ui.key("root").child("main").child("shelf_pane")
+        assert w.slab.shown.find(shelf_path) is .Some(_)
+        assert w.slab.shown.find(shelf_path.child("shelf_scroll").index(0u64).child("shelf_item_text").child("shelf_name")) is .Some(_)
+        assert w.slab.shown.find(shelf_path.child("shelf_actions").child("shelf_copy")) is .Some(_)
+        assert w.slab.shown.find(shelf_path.child("shelf_actions").child("shelf_cut")) is .Some(_)
+        assert w.slab.shown.find(shelf_path.child("shelf_actions").child("shelf_remove")) is .Some(_)
+        let cmds = on_ui_core(mut st, Msg.ShelfCopy(0u64), move cmds)
+        assert st.app.clipboard_paths.len() == 1
+        assert !st.app.clipboard_cut
+        let cmds = on_ui_core(mut st, Msg.ShelfCut(0u64), move cmds)
+        assert st.app.clipboard_cut
+        let cmds = on_ui_core(mut st, Msg.ShelfRemove(0u64), move cmds)
+        assert st.app.shelf_items.len() == 0
+        assert st.app.shelf_selected < 0
+        let w2 = ui.Scene.open<Msg>(64u64, 1280.0, 800.0)
+        w2.prefer(.Instant)
+        let sh2 = ui.FakeShell {}
+        let text2 = ui.OutlineText {}
+        let _ = w2.step_with(st.clone(), mut sh2, text2, |s, mut v| { draw_ui(s, mut v) })
+        assert w2.slab.shown.find(shelf_path.child("shelf_empty")) is .Some(_)
+        let _ = files.shelf_add(mut st.app, ["work\\b.txt".clone()])
+        let cmds = on_ui_core(mut st, Msg.ShelfClear, move cmds)
+        assert st.app.shelf_items.len() == 0
+        let _ = cmds
+    }
+}
+
+test "ui crop and resize image dialogs" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, files.WinFs, files.WinShell } {
+        let _ = std.sys.Fs.make_dir_all("work".clone()) catch { std.sys.IoError { .. } => {} }
+        let st = test_state()
+        st.app.dialog = files.crop_image_dialog("work\\a.png".clone(), 100u32, 50u32)
+        let w = ui.Scene.open<Msg>(64u64, 1280.0, 800.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let text = ui.OutlineText {}
+        let _ = w.step_with(st.clone(), mut sh, text, |s, mut v| { draw_ui(s, mut v) })
+        let dlg_path = ui.key("root").child("dialog_overlay").child("dialog")
+        assert w.slab.shown.find(dlg_path.child("df1")) is .Some(_)
+        assert w.slab.shown.find(dlg_path.child("df2")) is .Some(_)
+        assert w.slab.shown.find(dlg_path.child("df3")) is .Some(_)
+        assert w.slab.shown.find(dlg_path.child("df4")) is .Some(_)
+        let cmds = ui.Cmds.new<Msg>()
+        let cmds = on_ui_core(mut st, Msg.DialogInput4("40".clone()), move cmds)
+        assert st.app.dialog.input4 == "40"
+        st.app.dialog = files.resize_image_dialog("work\\a.png".clone(), 100u32, 50u32)
+        let w2 = ui.Scene.open<Msg>(64u64, 1280.0, 800.0)
+        w2.prefer(.Instant)
+        let sh2 = ui.FakeShell {}
+        let text2 = ui.OutlineText {}
+        let _ = w2.step_with(st.clone(), mut sh2, text2, |s, mut v| { draw_ui(s, mut v) })
+        assert w2.slab.shown.find(dlg_path.child("resize_opts").child("resize_opt_0")) is .Some(_)
+        assert w2.slab.shown.find(dlg_path.child("resize_opts").child("resize_opt_1")) is .Some(_)
+        let cmds = on_ui_core(mut st, Msg.DialogOption(1u64), move cmds)
+        assert st.app.dialog.selected == 1u64
         let _ = cmds
     }
 }

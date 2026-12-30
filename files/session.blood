@@ -21,6 +21,8 @@ pub struct AppState {
     pub info_pane_open: bool = false
     pub preview_open: bool = false
     pub shelf_open: bool = false
+    pub shelf_items: Vec<str> = Vec.new()
+    pub shelf_selected: i64 = -1
     pub status_center: StatusCenter = StatusCenter {}
     pub closed_tabs: Vec<SessionTab> = Vec.new()
     pub undo_stack: Vec<UndoEntry> = Vec.new()
@@ -712,6 +714,59 @@ pub fn state_compress(mut state: AppState, paths: Vec<str>, archive_path: str, f
         status_complete(mut state.status_center, id, format_operation_summary(summary.clone()), now)
     }
     summary
+}
+
+pub fn shelf_contains(app: AppState, path: str) -> bool {
+    for p in app.shelf_items {
+        if path_equals(p.clone(), path.clone()) { return true }
+    }
+    false
+}
+
+pub fn shelf_add(mut state: AppState, paths: Vec<str>) -> u64 {
+    let added = 0u64
+    for p in paths {
+        if p.len() == 0 { continue }
+        let exists = false
+        for existing in state.shelf_items.clone() {
+            if path_equals(existing.clone(), p.clone()) { exists = true; break }
+        }
+        if !exists {
+            state.shelf_items.push(p.clone())
+            added += 1
+        }
+    }
+    added
+}
+
+pub fn shelf_remove_at(mut state: AppState, index: u64) -> bool {
+    if index >= state.shelf_items.len() { return false }
+    let keep: Vec<str> = []
+    for i in 0..state.shelf_items.len() {
+        if i != index { keep.push(state.shelf_items[i].clone()) }
+    }
+    state.shelf_items = keep
+    if state.shelf_selected >= state.shelf_items.len().to_i64() {
+        state.shelf_selected = state.shelf_items.len().to_i64() - 1
+    }
+    true
+}
+
+pub fn shelf_remove_paths(mut state: AppState, paths: Vec<str>) -> u64 {
+    let removed = 0u64
+    let keep: Vec<str> = []
+    for p in state.shelf_items.clone() {
+        let drop = false
+        for q in paths.clone() {
+            if path_equals(p.clone(), q.clone()) { drop = true; break }
+        }
+        if drop { removed += 1 } else { keep.push(p.clone()) }
+    }
+    state.shelf_items = keep
+    if state.shelf_selected >= state.shelf_items.len().to_i64() {
+        state.shelf_selected = state.shelf_items.len().to_i64() - 1
+    }
+    removed
 }
 
 pub fn state_copy_to_clipboard(mut state: AppState, paths: Vec<str>, cut: bool) -> u32 needs { std.sys.Fs, WinFs, WinShell } {

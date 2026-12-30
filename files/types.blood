@@ -320,6 +320,8 @@ pub enum DialogKind {
     CreateAlternateDataStream
     AddAccessEntry
     SetOwner
+    CropImage
+    ResizeImage
 }
 
 /// Status center item kinds.
@@ -634,6 +636,7 @@ pub struct DialogModel {
     pub input: str = ""
     pub input2: str = ""
     pub input3: str = ""
+    pub input4: str = ""
     pub options: Vec<str> = Vec.new()
     pub selected: u64 = 0
     pub paths: Vec<str> = Vec.new()

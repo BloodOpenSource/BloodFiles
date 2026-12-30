@@ -60,6 +60,7 @@ pub fn all_actions() -> Vec<ActionDef> {
     out.push(a("PasteItemAsShortcut", "Paste as shortcut", .FileSystem, "", "shortcut"))
     out.push(a("CopyItemFromHome", "Copy", .FileSystem, "Ctrl+C", "copy"))
     out.push(a("CopyItemFromSidebar", "Copy", .FileSystem, "Ctrl+C", "copy"))
+    out.push(a("AddToShelf", "Add to shelf", .FileSystem, "", "shelf"))
     out.push(a("CopyItemFromShelf", "Copy from shelf", .FileSystem, "Ctrl+C", "copy"))
     out.push(a("CutItemFromShelf", "Cut from shelf", .FileSystem, "Ctrl+X", "cut"))
     out.push(a("DeleteItemFromShelf", "Remove from shelf", .FileSystem, "Delete", "delete"))
@@ -252,6 +253,8 @@ pub fn all_actions() -> Vec<ActionDef> {
     out.push(a("RotateRight", "Rotate right", .Image, "", "rotate-right"))
     out.push(a("FlipHorizontal", "Flip horizontally", .Image, "", "flip-horizontal"))
     out.push(a("FlipVertical", "Flip vertically", .Image, "", "flip-vertical"))
+    out.push(a("CropImage", "Crop image", .Image, "", "crop"))
+    out.push(a("ResizeImage", "Resize image", .Image, "", "resize"))
     out.push(a("SetAsWallpaperBackground", "Set as desktop background", .Image, "", "image"))
     out.push(a("SetAsSlideshowBackground", "Set as slideshow background", .Image, "", "image"))
     out.push(a("SetAsLockscreenBackground", "Set as lock screen background", .Image, "", "image"))
@@ -343,7 +346,7 @@ pub fn action_requires_selection(code: str) -> bool {
         | "SetAsSlideshowBackground" | "SetAsLockscreenBackground" | "SetAsAppBackground" | "InstallFont"
         | "InstallInfDriver" | "InstallCertificate" | "PlayAll" | "LaunchPreviewPopup" | "EditInNotepad"
         | "CopyItemFromHome" | "CopyItemFromSidebar" | "CopyItemFromShelf" | "CutItemFromShelf"
-        | "DeleteItemFromShelf" | "PasteItemToSelection" | "PasteItemAsShortcut" | "RemoveTags" => true,
+        | "DeleteItemFromShelf" | "AddToShelf" | "PasteItemToSelection" | "PasteItemAsShortcut" | "RemoveTags" => true,
         _ => false,
     }
 }
@@ -353,7 +356,7 @@ pub fn action_requires_single(code: str) -> bool {
     match code {
         "Rename" | "CreateShortcut" | "CopyItemPath" | "CopyItemPathWithQuotes" | "OpenFileLocation"
         | "OpenProperties" | "OpenClassicProperties" | "CalculateFolderSize" | "FlattenFolder"
-        | "DecompressArchiveToChildFolder" | "RotateLeft" | "RotateRight" | "FlipHorizontal" | "FlipVertical" | "PlayAll" | "EditInNotepad"
+        | "DecompressArchiveToChildFolder" | "RotateLeft" | "RotateRight" | "FlipHorizontal" | "FlipVertical" | "CropImage" | "ResizeImage" | "PlayAll" | "EditInNotepad"
         | "LaunchPreviewPopup" | "SetAsWallpaperBackground" | "SetAsSlideshowBackground"
         | "SetAsLockscreenBackground" | "SetAsAppBackground" | "InstallFont" | "InstallInfDriver"
         | "InstallCertificate" | "RunAsAdmin" | "RunAsAnotherUser" | "RunWithPowershell" => true,
@@ -390,7 +393,7 @@ pub fn action_enabled(code: str, ctx: ActionContext) -> bool {
         "InstallFont" => ctx.selected_is_font,
         "InstallCertificate" => ctx.selected_is_certificate,
         "InstallInfDriver" => ctx.selected_is_inf,
-        "RotateLeft" | "RotateRight" | "FlipHorizontal" | "FlipVertical" => ctx.has_image_selected,
+        "RotateLeft" | "RotateRight" | "FlipHorizontal" | "FlipVertical" | "CropImage" | "ResizeImage" => ctx.has_image_selected,
         "GoToFolderAlias" => ctx.has_folder_alias,
         "FormatDrive" | "FormatDriveFromHome" | "FormatDriveFromSidebar" => ctx.is_drive,
         "OpenRepoInIDE" => ctx.is_git_repo,
