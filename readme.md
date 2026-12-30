@@ -79,13 +79,15 @@ release script) opens a 1280x800 desktop window with:
   decoded to RGBA and uploaded to the window, archive listings, metadata and
   properties sections. Image previews expose Rotate/Flip/Set wallpaper and
   zoom controls (Fit, +/-); media previews expose Play, Pause/Resume, Stop,
-  ±10s seek, a drag/keyboard position slider and elapsed/total time via Windows MCI.
+  ±10s seek, a drag/keyboard position slider, elapsed/total time and a playlist
+  of the current folder's media files (Prev/Next, click to play, auto-advance)
+  via Windows MCI.
 - **Dual pane** — vertical or horizontal split with an independent secondary tab.
-- **Shelf pane** — temporary collection of paths (Add to shelf from the context
+- **Shelf pane** — collection of paths (Add to shelf from the context
   menu/palette; select rows, Copy/Cut/Remove/Clear, paste into the active
   folder; cut shelf items are removed from the shelf after a successful paste).
   Toggle it from the toolbar, `Ctrl+Shift+S` or the settings action; shelf
-  contents live for the session and are not persisted.
+  items, selection and open state persist in the saved session.
 - **Dialogs** — rename, new folder/file, delete/recycle confirmation, conflict
   resolution, compress, extract, bulk rename, shortcut, folder alias, key
   binding, Git clone/branch, properties, alternate data streams, permission
@@ -239,10 +241,11 @@ Known approximations and unsupported features:
 
 - **PDF previews** extract text only; there is no page rasterizer/WebView
   rendering, so scanned/image-only PDFs show no text. **Media previews** show
-  parsed metadata and expose MCI Play, Pause/Resume, Stop, ±10s seek and a
-  drag/keyboard position slider; playback format support depends on installed
-  Windows MCI codecs, and there is no volume control, playlist UI or FLAC
-  playback fallback (FLAC still opens in the system player). Legacy binary Office formats (`.doc`/`.xls`/`.ppt`) are not parsed.
+  parsed metadata and expose MCI Play, Pause/Resume, Stop, ±10s seek, a
+  drag/keyboard position slider and a folder playlist with Prev/Next and
+  auto-advance; playback format support depends on installed Windows MCI
+  codecs, and there is no volume control or FLAC playback fallback (FLAC still
+  opens in the system player). Legacy binary Office formats (`.doc`/`.xls`/`.ppt`) are not parsed.
   OOXML/ODF extraction is text-only (no layout, images, charts or formatting).
 - **Image editing** supports PNG and BMP output; JPEG/GIF/WebP/TIFF/QOI/TGA
   inputs are decoded and edited, but actions save a sibling PNG copy instead of

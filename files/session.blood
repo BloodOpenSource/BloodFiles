@@ -213,6 +213,8 @@ pub fn state_capture_session(state: AppState, settings: Settings) -> SessionStat
     session.info_pane_open = state.info_pane_open
     session.preview_open = state.preview_open
     session.shelf_open = state.shelf_open
+    session.shelf_items = state.shelf_items.clone()
+    session.shelf_selected = state.shelf_selected
     session.theme = settings.app_theme_mode
     session.last_path = state_active_tab(state.clone()).path.clone()
     for c in state.closed_tabs { session.closed_tabs.push(c.path.clone()) }
@@ -247,6 +249,22 @@ pub fn state_restore_session(mut state: AppState, session: SessionState, mut set
     state.info_pane_open = session.info_pane_open
     state.preview_open = session.preview_open
     state.shelf_open = session.shelf_open
+    state.shelf_items = []
+    for p in session.shelf_items {
+        if p.len() == 0 { continue }
+        let exists = false
+        for existing in state.shelf_items {
+            if path_equals(existing.clone(), p.clone()) { exists = true; break }
+        }
+        if !exists { state.shelf_items.push(p.clone()) }
+    }
+    if state.shelf_items.len() == 0 {
+        state.shelf_selected = -1
+    } else if session.shelf_selected < 0 || session.shelf_selected >= state.shelf_items.len().to_i64() {
+        state.shelf_selected = 0
+    } else {
+        state.shelf_selected = session.shelf_selected
+    }
     state.closed_tabs = []
     for p in session.closed_tabs {
         state.closed_tabs.push(SessionTab.new(p.clone()))

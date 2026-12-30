@@ -794,6 +794,8 @@ pub struct SessionState {
     pub info_pane_open: bool = false
     pub preview_open: bool = false
     pub shelf_open: bool = false
+    pub shelf_items: Vec<str> = Vec.new()
+    pub shelf_selected: i64 = -1
     pub theme: ThemeMode = .Default
     pub last_path: str = ""
     pub closed_tabs: Vec<str> = Vec.new()

@@ -538,16 +538,25 @@ test "app state tabs and session roundtrip" {
     let reopened = state_reopen_closed_tab(mut state)
     assert reopened
     assert state.tabs.len() == 3
+    let _ = shelf_add(mut state, ["C:\\Docs\\a.txt".clone(), "C:\\Docs\\b.txt".clone()])
+    state.shelf_open = true
+    state.shelf_selected = 1
     let s = Settings.new()
     let session = state_capture_session(state.clone(), s.clone())
     assert session.tabs.len() == 3
+    assert session.shelf_items.len() == 2
+    assert session.shelf_selected == 1
     let json = session_to_json(session.clone())
     assert json.len() > 10
     let back = session_from_json(json)
     assert back.tabs.len() == 3
+    assert back.shelf_items.len() == 2
     let restored = new_app_state()
     state_restore_session(mut restored, back, mut s.clone())
     assert restored.tabs.len() == 3
+    assert restored.shelf_open
+    assert restored.shelf_items.len() == 2
+    assert restored.shelf_selected == 1
     let bad = session_from_json("not json".clone())
     assert bad.tabs.len() == 0
 }

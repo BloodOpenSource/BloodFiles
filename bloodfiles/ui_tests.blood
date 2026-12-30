@@ -236,6 +236,38 @@ test "ui restores saved session and persists navigation and theme" {
     }
 }
 
+test "ui shelf persists across sessions" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, files.WinFs, files.WinShell } {
+        let _ = std.sys.Fs.make_dir_all("work".clone()) catch { std.sys.IoError { .. } => {} }
+        let _ = files.write_bytes_file("work\\a.txt", std.bytes.of_str("alpha"))
+        let st = test_state()
+        let idx_a = item_index(st.clone(), "a.txt")
+        let cmds = ui.Cmds.new<Msg>()
+        let cmds = on_ui_core(mut st, Msg.SelectItem(idx_a), move cmds)
+        let cmds = on_ui_core(mut st, Msg.Action("AddToShelf".clone()), move cmds)
+        assert st.app.shelf_items.len() == 1
+        assert st.app.shelf_open
+        assert st.app.shelf_selected == 0
+        let loaded = files.session_load(files.session_path())
+        assert loaded.shelf_items.len() == 1
+        assert loaded.shelf_selected == 0
+        assert loaded.shelf_open
+        let st2 = new_ui_state("".clone())
+        assert st2.app.shelf_items.len() == 1
+        assert st2.app.shelf_selected == 0
+        assert st2.app.shelf_open
+        let cmds = on_ui_core(mut st2, Msg.ShelfRemove(0u64), move cmds)
+        assert st2.app.shelf_items.len() == 0
+        assert st2.app.shelf_selected < 0
+        let loaded2 = files.session_load(files.session_path())
+        assert loaded2.shelf_items.len() == 0
+        let st3 = new_ui_state("".clone())
+        assert st3.app.shelf_items.len() == 0
+        assert st3.app.shelf_selected < 0
+        let _ = cmds
+    }
+}
+
 test "ui keyboard selection, path editing, watcher tick and ADS dialog" {
     provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, files.WinFs, files.WinShell } {
         let _ = std.sys.Fs.make_dir_all("work".clone()) catch { std.sys.IoError { .. } => {} }
@@ -746,6 +778,38 @@ test "ui media preview play and stop buttons" {
         let cmds = on_ui_core(mut st, Msg.WatchTick, move cmds)
         assert !st.media_playing
         assert !st.media_paused
+        let _ = cmds
+    }
+}
+
+test "ui media preview playlist navigation" {
+    provide { std.sys.MemFs(), std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test, files.WinFs, files.WinShell } {
+        let _ = std.sys.Fs.make_dir_all("work".clone()) catch { std.sys.IoError { .. } => {} }
+        let _ = files.write_bytes_file("work\\one.wav", std.bytes.of_str("one"))
+        let _ = files.write_bytes_file("work\\two.wav", std.bytes.of_str("two"))
+        let st = test_state()
+        st.app.preview = files.PreviewData { kind: .Media, title: "one.wav".clone(), path: "work\\one.wav".clone() }
+        st.app.preview_open = true
+        st.app.info_pane_open = true
+        let w = ui.Scene.open<Msg>(64u64, 1280.0, 800.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let text = ui.OutlineText {}
+        let _ = w.step_with(st.clone(), mut sh, text, |s, mut v| { draw_ui(s, mut v) })
+        let pv_box = ui.key("root").child("main").child("info_pane").child("info_scroll").child("pv_box")
+        let bar = pv_box.child("media_pl_bar")
+        assert w.slab.shown.find(bar.child("pl_prev")) is .Some(_)
+        assert w.slab.shown.find(bar.child("pl_next")) is .Some(_)
+        assert w.slab.shown.find(bar.child("pl_count")) is .Some(_)
+        let list = pv_box.child("media_pl_list")
+        assert w.slab.shown.find(list.index(0u64).child("pl_name")) is .Some(_)
+        assert w.slab.shown.find(list.index(1u64).child("pl_name")) is .Some(_)
+        let cmds = ui.Cmds.new<Msg>()
+        let cmds = on_ui_core(mut st, Msg.MediaNext, move cmds)
+        assert !st.media_playing
+        assert st.app.toast == "Could not play media"
+        let cmds = on_ui_core(mut st, Msg.MediaPrev, move cmds)
+        assert !st.media_playing
         let _ = cmds
     }
 }
